@@ -67,6 +67,8 @@ function sousTitreDOffice(s: Seance, r: Reglages): number | null {
   const piste = s.sous_titres.find((x) => x.index === s.sous_titre_defaut);
   return r.sous_titres !== "jamais" && piste?.url ? piste.index : null;
 }
+/** Le navigateur n'a rien tiré du flux : c'est le fichier, pas le réseau. */
+const indechiffrable = (perte: Perte) => perte === "decodage" || perte === "muet";
 const cleProgramme = (p: Passage) => `${p.chaine}/${p.seq}/${p.debut_ms}`;
 
 export class Tele {
@@ -391,7 +393,7 @@ export class Tele {
 
   #surEchec(vers: Vers, e: unknown): void {
     if (e instanceof ErreurFlux) {
-      if (e.perte === "decodage" || e.perte === "muet") this.#surDecodage(vers, e.perte);
+      if (indechiffrable(e.perte)) this.#surDecodage(vers, e.perte);
       else this.#reessayer();
       return;
     }
@@ -479,12 +481,12 @@ export class Tele {
     const l = lire().lecture;
     if (!l?.passage || this.#vers || ARRETS.has(l.etat.quoi)) return;
     const p = l.passage;
-    if (perte === "decodage" || perte === "muet") {
+    if (indechiffrable(perte)) {
       if (!l.direct && duree(p) - this.lecteur.position_ms() < BOUT_ABIME_MS) {
         this.#surFin();
         return;
       }
-      if (!this.#retenter(cleProgramme(p), perte)) {
+      if (!this.#retenter(this.#cleVisee(p), perte)) {
         this.#enPanne();
         return;
       }
@@ -518,7 +520,8 @@ export class Tele {
       if (vu && tour === this.#tour) this.#surImage(vers, enPause());
     } catch (e) {
       if (tour !== this.#tour) return;
-      const reseau = e instanceof ErreurApi ? e.code === "reseau" : true;
+      const illisible = e instanceof ErreurFlux && indechiffrable(e.perte);
+      const reseau = e instanceof ErreurApi ? e.code === "reseau" : !illisible;
       if (!reseau) {
         this.#surEchec(vers, e);
         return;
@@ -535,14 +538,13 @@ export class Tele {
     else this.#enPanne();
   }
 
-  /** Le programme que vise une demande ; sans numéro, c'est celui qui passe. */
-  #cleVisee(d: Demande): string {
-    const passages = lire().chaines?.[d.chaine].passages ?? [];
-    const p =
-      d.seq === null
-        ? enCours(passages, this.#maintenant())
-        : passages.find((x) => x.seq === d.seq);
-    return p ? cleProgramme(p) : `${d.chaine} ${d.seq}`;
+  /**
+   * Le programme que vise une demande ; sans numéro, c'est celui qui passe. Chaîne et numéro, rien de plus : la
+   * grille commence au programme en cours, et ne dirait rien d'un autre, déjà passé.
+   */
+  #cleVisee({ chaine, seq }: Pick<Demande, "chaine" | "seq">): string {
+    const passages = lire().chaines?.[chaine].passages ?? [];
+    return `${chaine}/${seq ?? enCours(passages, this.#maintenant())?.seq}`;
   }
 
   /**

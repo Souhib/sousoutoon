@@ -390,7 +390,9 @@ export class Lecteur {
     v.addEventListener(
       "pause",
       siActive(() => {
-        if (!v.paused || v.ended) return;
+        // Chrome met aussi en pause une vidéo dont le décodeur tombe. Prise pour celle du spectateur, elle
+        // arrêterait la séance qu'on rouvre à sa place.
+        if (!v.paused || v.ended || v.error) return;
         // Celle d'après était peut-être déjà en marche.
         if (!this.#sortie && !this.#attendue) this.#reserve.video.pause();
         this.#ev.pause(true);

@@ -789,6 +789,43 @@ describe("quand ça ne va pas", () => {
     }
   });
 
+  it("programme déjà passé, que la grille n'a plus : au deuxième échec, on le fait convertir aussi", async () => {
+    const { tele, lecteur } = monter();
+    tele.entrer("films");
+    await laisser();
+    tele.auDebut();
+    await laisser();
+    t = T + 70 * MIN;
+    ecrire((e) => ({
+      chaines: { ...e.chaines!, films: { ...e.chaines!.films, passages: G.slice(1) } },
+    }));
+    for (const prudent of [false, true]) {
+      await passer(1000);
+      lecteur.ev.perte("decodage");
+      await laisser();
+      expect(lecteur.demandes.at(-1)).toMatchObject({ seq: 100 });
+      expect(lecteur.options.at(-1)).toMatchObject({ prudent, suite: true });
+      expect(etat()).toBe("lecture");
+    }
+    // Même converti, il tombe encore : cette fois, c'est non.
+    lecteur.ev.perte("decodage");
+    expect(etat()).toBe("panne");
+  });
+
+  it("rouvert en silence, il échoue avant sa première image : on convertit, sans insister", async () => {
+    const { tele, lecteur } = monter();
+    tele.entrer("films");
+    await laisser();
+    await passer(MIN);
+    lecteur.echecs = [new ErreurFlux("reseau"), new ErreurFlux("decodage")];
+    lecteur.ev.perte("decodage");
+    // Un réseau qui manque ne dit rien du fichier : même demande, un peu plus tard.
+    await passer(500, false);
+    expect(lecteur.options.map((o) => o.prudent)).toEqual([false, false, false, true]);
+    expect(lecteur.demandes.at(-1)).toMatchObject({ seq: 100, position_ms: 21 * MIN });
+    expect(etat()).toBe("lecture");
+  });
+
   it("dernières images illisibles en différé : c'est la fin, pas une panne", async () => {
     const { tele, lecteur } = monter();
     tele.entrer("films");

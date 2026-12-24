@@ -178,8 +178,13 @@ describe("le relais", () => {
 
 /** Une vidéo dont le test décide de tout : où elle en est, et si elle joue. */
 const animer = (v: HTMLVideoElement, duree_s: number) => {
-  const etat = { currentTime: 0, paused: false, seeking: false };
-  for (const nom of ["currentTime", "paused", "seeking"] as const)
+  const etat = {
+    currentTime: 0,
+    paused: false,
+    seeking: false,
+    error: null as { code: number } | null,
+  };
+  for (const nom of ["currentTime", "paused", "seeking", "error"] as const)
     Object.defineProperty(v, nom, { get: () => etat[nom] });
   Object.defineProperty(v, "duration", { value: duree_s });
   return (nom: string, e: Partial<typeof etat>) => {
@@ -218,6 +223,18 @@ describe("la fin et les sauts de l'image", () => {
     dire("pause", { paused: true });
     expect(ouvertes[1]?.video.pause).toHaveBeenCalledOnce();
     vi.useRealTimers();
+  });
+
+  it("ne prend pas pour une pause l'arrêt d'une vidéo dont le décodeur tombe", async () => {
+    const { ev, dire } = await regarder();
+    dire("pause", { paused: true });
+    expect(ev.pause).toHaveBeenCalledExactlyOnceWith(true);
+    dire("playing", { paused: false });
+    ev.pause.mockClear();
+    // Chrome : d'abord l'erreur, puis une pause que personne n'a demandée.
+    dire("error", { error: { code: 3 } });
+    dire("pause", { paused: true });
+    expect(ev.pause).not.toHaveBeenCalled();
   });
 
   it("ne prend pas pour un recul les petits sauts de hls.js", async () => {
