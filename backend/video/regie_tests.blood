@@ -16,11 +16,13 @@ enum Humeur {
     Coupee { n: u64 },
     /// Écrit `n` segments, puis des vides sans jamais s'arrêter : le disque du cache est plein.
     ASec { n: u64 },
-    /// Finit bien sans aller au bout de son élan : il n'y avait plus d'image.
-    Vide,
+    /// Convertit un fichier dont l'image s'arrête à `ms`, et que ffprobe sait lire.
+    Jusqu_a { ms: i64 },
+    /// Sort avec le même code que s'il n'y avait plus d'image, alors qu'il en reste. `sonde` : ffprobe répond-il ?
+    Bute { sonde: bool },
 }
 
-struct Scene { humeur: Humeur, sourde: bool, commandes: Vec<Vec<str>>, vivants: Vec<i32>, finis: Vec<i32>, signaux: Vec<(i32, i32)> }
+struct Scene { humeur: Humeur, sourde: bool, commandes: Vec<Vec<str>>, vivants: Vec<i32>, finis: Vec<(i32, Fin)>, signaux: Vec<(i32, i32)> }
 
 pub shareable service Plateau {
     fn regler(h: Humeur)
@@ -38,13 +40,15 @@ priv fn scene_neuve() -> std.sync.Mutex<Scene> {
 /// Trente secondes d'avance, comme l'élan d'une vraie passe.
 priv const ELAN: u64 = 30_000
 
-priv fn ecrire(args: [str], h: Humeur, journal: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let (combien, court) = match h {
-        .Bonne | .ASec { .. } => (99_999u64, false),
-        .Vide => (0u64, true),
-        .Muette | .Fache => return,
-        .Courte { n } => (n, true),
-        .Coupee { n } => { std.sys.write_text(journal, "le fichier: Input/output error\n")?; (n, true) },
+/// Écrit ce que ffmpeg écrirait en partant, et dit comment il finit.
+priv fn ecrire(args: [str], h: Humeur, journal: str) -> Fin needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (combien, fin) = match h {
+        .Bonne | .ASec { .. } | .Jusqu_a { .. } => (99_999u64, Fin.Vit),
+        .Muette => return .Vit,
+        .Fache => return .Code(1),
+        .Bute { .. } => return .Code(234),
+        .Courte { n } => (n, Fin.Code(0)),
+        .Coupee { n } => { std.sys.write_text(journal, "le fichier: Input/output error\n")?; (n, Fin.Code(0)) },
     }
     let modele = ""
     let depart: u64 = 0
@@ -60,6 +64,16 @@ priv fn ecrire(args: [str], h: Humeur, journal: str) needs { std.sys.Fs } fails 
         let t = debut_ms / 2000 * 2000
         for n in 0..std.num.min(combien, ELAN / 2000) { std.sys.Fs.write(modele.replace("%d", "$n"), morceau_mp4((t + n * 2000).to_i64(), 0))? }
     } else {
+        if h is .Jusqu_a { ms } {
+            // Mesuré sur le vrai : sans une image, pas un fichier, et une erreur. S'il n'y en a que dans l'élan, lui seul, et tout va bien.
+            if debut_ms.to_i64() >= ms {
+                std.sys.write_text(journal, "[out#0/hls] Nothing was written into output file, because at least one of its streams received no packets.\n")?
+                return .Code(234)
+            }
+            let premier = if debut_ms > 0 { depart.to_i64() + 1 } else { 0 }
+            combien = (std.num.max(ms - premier * 3000, 0) + 2999).to_u64() / 3000
+            if combien <= ELAN / 3000 { fin = .Code(0) }
+        }
         // Partie en cours de route, une conversion écrit d'abord son élan, sous le numéro d'avant.
         if debut_ms > 0 {
             std.sys.write_text(modele.replace("%d", "$depart"), "élan")?
@@ -70,23 +84,50 @@ priv fn ecrire(args: [str], h: Humeur, journal: str) needs { std.sys.Fs } fails 
             std.sys.write_text(modele.replace("%d", "${depart + n}"), if n < pleins { "ts ${depart + n}" } else { "" })?
         }
     }
+    fin
+}
+
+/// Ce que répond ffprobe sur les dernières images : trois, de 40 ms, dont la dernière finit à `ms`.
+priv fn sonder(args: [str], ms: i64) -> str {
+    let depuis = ((std.num.parse_f64((apres(args, "-read_intervals") ?? "").split("%")[0]) ?? 0.0) * 1000.0).to_i64()
+    // S'il en reste après l'instant demandé, il part de l'image clé d'avant et en lit vingt secondes.
+    let dernier = std.num.min(ms, depuis + 20_000) - 40
+    let paquets: Vec<str> = []
+    // Dans l'ordre du fichier, qui n'est pas celui de l'affichage.
+    for t in [dernier - 80, dernier, dernier - 40] {
+        paquets.push("{\"pts_time\": \"${secondes(t)}\", \"dts_time\": \"${secondes(t - 80)}\", \"duration_time\": \"0.040000\"}")
+    }
+    "{\"packets\": [${std.text.join(paquets, ",")}]}"
 }
 
 layer Doublure: Processus, Plateau needs { std.sys.Fs } {
     let s: std.sync.Mutex<Scene> = scene_neuve()
     fn lancer(args: Vec<str>, journal: str) -> i32 fails { std.sys.IoError } {
         let h = s.with { e => e.humeur }
-        ecrire(args, h, journal)?
+        let fin = ecrire(args, h, journal)?
         s.with { mut e =>
             let pid = 100 + e.commandes.len().to_i32()
             e.commandes.push(args.clone())
-            if h is .Bonne || h is .Muette || h is .ASec { .. } { e.vivants.push(pid) } else { e.finis.push(if h is .Fache { 0 - pid } else { pid }) }
+            if fin is .Vit { e.vivants.push(pid) } else { e.finis.push((pid, fin)) }
             pid
         }
     }
-    fn capturer(_args: Vec<str>, _plafond: u64, _delai_ms: u64) -> std.bytes.Bytes fails { Panne } { fail Panne { detail: "doublure" } }
+    fn capturer(args: Vec<str>, _plafond: u64, _delai_ms: u64) -> std.bytes.Bytes fails { Panne } {
+        let h = s.with { e => e.humeur }
+        let ms = match h {
+            .Jusqu_a { ms } => ms,
+            .Bute { sonde: true } => 3_600_000,
+            _ => fail Panne { detail: "doublure" },
+        }
+        let o = std.bytes.Bytes.new()
+        o.push_str(sonder(args, ms))
+        o
+    }
     fn relever(pid: i32) -> Fin {
-        s.with { e => if e.vivants.contains(pid) { .Vit } else if e.finis.contains(pid) { .Code(0) } else if e.finis.contains(0 - pid) { .Code(1) } else { .Tue(15) } }
+        s.with { e =>
+            for (p, fin) in e.finis { if p == pid { return fin } }
+            if e.vivants.contains(pid) { .Vit } else { .Tue(15) }
+        }
     }
     fn signaler(pid: i32, sig: i32) {
         s.with { mut e =>
@@ -232,6 +273,32 @@ test "après un saut, la demande abandonnée ne reprend pas la main" {
     } }
 }
 
+test "là où des images clés se suivent à 0,1 s, une copie part de plus loin que son premier segment, et on l'attend" {
+    // Une toutes les 2 s, et de 598 à 602 s une rafale : on ne peut viser aucune de celles-là.
+    let cles: Vec<i64> = [i * 2000 for i in 0..299i64]
+    for i in 0..40i64 { cles.push(598_000 + i * 100) }
+    for i in 301..1800i64 { cles.push(i * 2000) }
+    let plan = plan_de(demande("a", "ana", 600_500, "auto"), 3_600_000, .Some(Index { cles_ms: cles, duree_ms: 3_600_000 }), true, false)
+    let n = segment_a(plan.bornes, 600_500)
+    assert borne(plan.bornes, n) == 600_500 && entree(plan.cles_ms, 600_500) == .Some((596_000, 596_500))
+    let e = etat_neuf().into_inner()
+    e.seances.push(Seance { jeton: "j", personne: "ana", chaine: "films", plan: plan.clone(), segment: n, position_ms: 600_500, passe: .Some(1), vue: 0, demande: 0 })
+    e.passes.push(Passe { id: 1, plan: plan.clone(), premier: n, allure: .Vive, suivant: 0, utilisee: 0 })
+    // Rien encore, puis des morceaux d'avant le segment demandé : la passe est en route, pas en échec.
+    for ms in [596_000i64, 598_000, 598_100, 600_400, 600_500] {
+        assert passe_pour(e, e.seances[0], n) == .Some(0) && !pret(e.passes[0], n) && vaut_l_attente(e.passes[0], n + 6)
+        let suivant = e.passes[0].suivant
+        inscrire(mut e.passes[0], Vue { copie: true, suivant }, .None, [Morceau { numero: suivant, ms, corps: 0 }])
+    }
+    // Si elle s'arrêtait avant ce segment, le programme finirait avec son dernier morceau.
+    let courte = Passe { id: 2, plan: plan.clone(), premier: n, allure: .Finie, suivant: 1, morceaux: [Morceau { numero: 0, ms: 596_000, corps: 0 }], utilisee: 0 }
+    let f = etat_neuf().into_inner()
+    f.passes.push(courte)
+    assert fin_reelle(f, plan, n) == .Some(598_000)
+    inscrire(mut e.passes[0], Vue { copie: true, suivant: 5 }, .None, [Morceau { numero: 5, ms: 601_000, corps: 0 }])
+    assert pret(e.passes[0], n) && morceaux_de(e.passes[0], n) == (4, 5)
+}
+
 test "l'index d'un programme se lit une fois ; un NAS figé ne retient que six ouvriers" {
     provide { std.sys.Clock.Test, std.sys.MemFs, std.sys.Random.Live, std.sys.Process.Test, std.sys.Stdio.Null } { provide { Doublure } {
         poser(["a", "b"])?
@@ -252,6 +319,23 @@ test "l'index d'un programme se lit une fois ; un NAS figé ne retient que six o
         assert refus_de(try ouvrir_seance(etat, "/cache/flux", demande("absent", "bob", 0, "auto"))) == "illisible"
         assert etat.with { e => e.lectures } == 0
     } }
+}
+
+test "un fichier remplacé sous le même nom ne reçoit pas l'index de l'ancien" {
+    provide { std.sys.Clock.Test, std.sys.MemFs, std.sys.Random.Live, std.sys.Process.Test, std.sys.Stdio.Null } { provide { Doublure } { provide { Regie.Vivante("/cache/flux") } {
+        poser(["a"])?
+        let ancien = demande("a", "ana", 600_000, "auto")
+        ancien.source.item = "a|700|1"
+        assert Regie.liste(Regie.ouvrir(ancien)?.jeton, "ana")?.contains("#EXTINF:2.000,")
+        // Le nouveau n'a qu'une image clé toutes les cinq secondes. Son nom, pour la régie, dit sa taille et sa date.
+        let cles: Vec<i64> = [i * 5000 for i in 0..720i64]
+        std.sys.Fs.write("/nas/a.mkv", petit_mkv(cles, 3_600_000, true))?
+        let nouveau = demande("a", "bob", 600_000, "auto")
+        nouveau.source.item = "a|900|2"
+        let l = Regie.liste(Regie.ouvrir(nouveau)?.jeton, "bob")?
+        assert l.contains("#EXTINF:5.000,") && !l.contains("#EXTINF:2.000,")
+        Regie.arreter()
+    } } }
 }
 
 test "après une pause, une copie neuve reprend un segment plus tôt, une conversion juste où il faut ; après un saut, les deux" {
@@ -364,14 +448,36 @@ test "disque plein : une conversion qui n'écrit plus que du vide s'arrête, et 
     } } }
 }
 
-test "une conversion partie après la dernière image n'écrit que son élan : le programme finit là" {
+test "une conversion partie après la dernière image n'écrit rien et sort en erreur : on demande au fichier où il finit" {
+    provide { std.sys.Clock.Test, std.sys.MemFs, std.sys.Random.Live, std.sys.Process.Test, std.sys.Stdio.Null } { provide { Doublure } { provide { Regie.Vivante("/cache/flux") } {
+        poser(["a", "b", "c"])?
+        // L'image finit six secondes avant la durée annoncée. Ouvert d'emblée là, puis pris en cours de route.
+        Plateau.regler(.Jusqu_a { ms: 3_594_152 })
+        let r = Regie.ouvrir(demande("a", "ana", 3_599_000, "480"))?
+        assert r.duree_ms == 3_594_152 && r.position_ms == 3_593_152 && Plateau.commandes().len() == 2
+        // Le dernier segment prend les 152 ms qui restent.
+        assert std.sys.Fs.read("/cache/flux/${Regie.fichier(r.jeton, "ana", "1197.ts")?}")?.to_str()? == "ts 1197ts 1198"
+        let b = Regie.ouvrir(demande("b", "bob", 0, "480"))?
+        assert (Regie.fichier(b.jeton, "bob", "1199.ts") catch { r => mot_de(r) }) == "perdue"
+        assert Regie.ouvrir(demande("b", "bob", 3_599_000, "480"))?.duree_ms == 3_594_152
+        // Même code, mais il reste des images, ou l'on n'en sait rien : c'est une panne, pas la fin du programme.
+        for sonde in [true, false] {
+            Plateau.regler(.Bute { sonde })
+            assert refus_de(try Regie.ouvrir(demande("c", "cid", 600_000, "480"))) == "illisible"
+        }
+        Plateau.regler(.Bonne)
+        assert Regie.ouvrir(demande("c", "cid", 600_000, "480"))?.duree_ms == 3_600_000
+        Regie.arreter()
+    } } }
+}
+
+test "la dernière image tombe dans l'élan d'une conversion : elle n'écrit que lui, sans erreur, et le programme finit là" {
     provide { std.sys.Clock.Test, std.sys.MemFs, std.sys.Random.Live, std.sys.Process.Test, std.sys.Stdio.Null } { provide { Doublure } { provide { Regie.Vivante("/cache/flux") } {
         poser(["a"])?
         let a = Regie.ouvrir(demande("a", "ana", 0, "480"))?
-        Plateau.regler(.Vide)
+        Plateau.regler(.Jusqu_a { ms: 2_699_900 })
         assert (Regie.fichier(a.jeton, "ana", "900.ts") catch { r => mot_de(r) }) == "perdue"
         // La séance suivante connaît la vraie fin.
-        Plateau.regler(.Bonne)
         assert Regie.ouvrir(demande("a", "ana", 0, "480"))?.duree_ms == 2_700_000
         Regie.arreter()
     } } }

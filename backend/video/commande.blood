@@ -136,30 +136,52 @@ priv fn carte_decode(v: Piste) -> bool {
     }
 }
 
-/// La carte décode une image à la fois : treize fils ne vont pas plus vite, mais chacun retient une image, au départ
-/// comme à la fin. Quand rien n'est à redimensionner, l'encodeur garde les surfaces du décodeur : quelques-unes de plus.
-priv fn decodage_carte() -> Vec<str> { ["-threads", "1", "-extra_hw_frames", "8"] }
+/// Quand rien n'est à redimensionner, l'encodeur garde les surfaces du décodeur : quelques-unes de plus.
+priv const SURFACES: [str; 2] = ["-extra_hw_frames", "8"]
+
+/// La carte décode une image à la fois : treize fils n'en rendent pas plus, et chacun en retient une, au départ comme à la
+/// fin. La HDR les garde : l'image passe par la mémoire, rien ne s'y perd, et un seul fil la ralentissait.
+priv const UN_FIL: [str; 2] = ["-threads", "1"]
+
+/// Les images sortent-elles à l'instant que leur donne le fichier ? D'office, ffmpeg les range sur une grille faite de la
+/// cadence annoncée. Or elle est arrondie dans un mkv sur quarante : 41,7 ms par image s'y écrit « 42 ms », et ffmpeg
+/// jetait une image toutes les six secondes, jamais la même d'une passe à l'autre. Tous sont en h264, hevc ou av1.
+///
+/// Ailleurs, la grille est juste, et elle sert : un vieux mpeg4 ne rend rien quand l'image ne bouge pas, et ffmpeg comble ;
+/// un h264 entrelacé annonce parfois ses trames, le double de ses images, et l'encodeur ne leur donnerait que la moitié
+/// du débit. Dans un m2ts, ffmpeg part souvent d'une image trop tardive, et comble encore ; dans un AVI, il part parfois
+/// d'une image trop tôt, et la coupe ajoutée au départ (`coupes`) décalerait tous les numéros d'un.
+priv fn garde_ses_instants(p: Plan, v: Piste) -> bool {
+    p.source.conteneur == "mkv" && !v.entrelace && (v.codec == "h264" || v.codec == "hevc" || v.codec == "av1")
+}
+
+/// `vfr` plutôt que `passthrough` : une image qui reculerait est laissée de côté.
+priv const SES_INSTANTS: [str; 4] = ["-fps_mode", "vfr", "-enc_time_base", "1:90000"]
+
+/// La première image d'un programme en prend le début, sans quoi le premier segment aurait un trou : celle de certains films
+/// n'arrive qu'à 0,5 s. Seule elle change d'instant, à la sortie de l'encodeur.
+priv const CALAGE: str = "setts=pts=if(eq(N\\,0)\\,0\\,PTS):dts=if(eq(N\\,0)\\,DTS-PTS\\,DTS)"
 
 /// Options d'avant le fichier, et filtre qui mène l'image jusqu'à l'encodeur de la carte. `depart` : l'instant où
 /// commence la passe.
 priv fn chaine_image(p: Plan, v: Piste, hauteur: i64, depart: i64) -> (Vec<str>, str) {
     let avant: Vec<str> = []
     let filtre = if p.horloge_fichier && depart > 0 { "trim=start=${secondes(depart)}," } else { "" }
-    // La première image prend l'instant du départ. Celle de certains films n'arrive qu'à 0,5 s, et le
-    // désentrelacement mange les deux premières : le premier segment aurait un trou. Et s'il n'y avait aucune image
-    // entre le départ et le premier segment, ffmpeg ne couperait pas là, et tous les numéros glisseraient d'un.
-    let calage = "setpts=if(eq(N\\,0)\\,${secondes(depart)}/TB\\,PTS),"
+    // Sur la grille de ffmpeg, la première image prend l'instant du départ : le désentrelacement mange les deux premières. Et
+    // sans image entre le départ et le premier segment, ffmpeg ne couperait pas là, et tous les numéros glisseraient d'un.
+    let calage = if garde_ses_instants(p, v) { "" } else { "setpts=if(eq(N\\,0)\\,${secondes(depart)}/TB\\,PTS)," }
     let envoi = "format=nv12,hwupload"
     let en_memoire = true
     if !v.sdr {
         avant = carte_hdr()
-        ajouter(mut avant, decodage_carte())
+        ajouter(mut avant, SURFACES)
         filtre.push(calage)
         filtre.push(filtre_hdr(v, hauteur))
         envoi = "format=nv12,hwupload=derive_device=vaapi"
     } else if carte_decode(v) && !p.logiciel {
         avant = ["-init_hw_device", "vaapi=va:$CARTE", "-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi", "-filter_hw_device", "va"]
-        ajouter(mut avant, decodage_carte())
+        ajouter(mut avant, UN_FIL)
+        ajouter(mut avant, SURFACES)
         // Il attend l'image suivante pour rendre chacune, et n'aurait jamais rendu la dernière : on la lui donne deux fois.
         if v.entrelace { filtre.push("tpad=stop=1:stop_mode=clone,deinterlace_vaapi=$RESERVE,") }
         filtre.push(calage)
@@ -245,8 +267,11 @@ priv fn queue(p: Plan, depart_ms: i64, fin_ms: i64) -> Vec<str> {
 /// Où couper, en secondes : à la première image qui atteint le début de chaque segment, sur l'horloge du fichier. Un
 /// compte fait depuis le départ de la passe tomberait une image plus loin d'une passe à l'autre, et couperait encore
 /// dans les dernières images, pour un segment que la liste n'annonce pas.
-priv fn coupes(bornes: [i64], n: u64) -> str {
-    let s = ""
+///
+/// Le départ de la passe d'abord (0 : inutile), quand sa première image garde son instant. Une image ne prend qu'une coupe : s'il
+/// n'y en avait aucune avant le premier segment, la première prendrait la sienne sans rien couper, et les numéros glisseraient.
+priv fn coupes(bornes: [i64], n: u64, depart: i64) -> str {
+    let s = if depart > 0 { "${secondes(depart)}," } else { "" }
     for i in n..std.num.min(nombre(bornes), n + COUPES_MAX) {
         if i > n { s.push(",") }
         // Les segments d'une conversion commencent tous à une seconde ronde.
@@ -310,11 +335,14 @@ pub fn commande_passe(p: Plan, n: u64, dossier: str) -> Vec<str> fails { Refus }
     if p.incruste is .None { ajouter(mut a, ["-map", "0:${v.index}", "-vf", filtre]) } else {
         ajouter(mut a, ["-filter_complex", filtre, "-map", "[o]"])
     }
+    let fidele = garde_ses_instants(p, v)
+    if fidele { ajouter(mut a, SES_INSTANTS) }
+    if fidele && depart == 0 { ajouter(mut a, ["-bsf:v", CALAGE]) }
     ajouter(mut a, [
         "-c:v", "h264_vaapi", "-profile:v", "high", "-b:v", q.debit.clone(), "-maxrate", q.debit.clone(), "-bufsize", q.tampon.clone(),
         // Pas d'autre image clé que celles des coupes : à 50 images par seconde, l'encodeur en mettrait une de lui-même
         // toutes les 2,4 s, et le segmenteur couperait là aussi.
-        "-force_key_frames", coupes(p.bornes, n), "-g", "1000",
+        "-force_key_frames", coupes(p.bornes, n, if fidele { depart } else { 0 }), "-g", "1000",
     ])
     ajouter(mut a, queue(p, depart, fin))
     if !p.horloge_fichier { a.push("-start_at_zero") }

@@ -62,6 +62,53 @@ pub fn examiner(item: str, chemin: str) -> Source needs { Processus, std.sys.Fs 
     s
 }
 
+/// L'instant où commence le fichier, tel que ffmpeg le ramène à zéro. `.None` : pas de réponse.
+fn debut_du_fichier(chemin: str) -> Option<i64> needs { Processus } {
+    let args: Vec<str> = ["ffprobe", "-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", "-i", chemin.clone()]
+    let brut = Processus.capturer(args, 100, DELAI_SONDE_MS) catch { Panne { .. } => return .None }
+    let t = std.num.parse_f64(std.text.from_utf8_lossy(brut).trim()) ?? std.f64.NAN
+    if t > -5_184_000.0 && t < 5_184_000.0 { .Some((t * 1000.0).to_i64()) } else { .None }
+}
+
+@derive(std.Json)
+struct SondeImages { packets: Vec<SondeImage> }
+
+@derive(std.Json)
+struct SondeImage { pts_time: Option<str>, dts_time: Option<str>, duration_time: Option<str> }
+
+/// Ce qu'on lit après l'instant demandé : si l'image continue, inutile d'aller au bout du film.
+priv const APRES_S: str = "20"
+
+pub fn commande_dernieres_images(s: Source, v: Piste, depuis_ms: i64) -> Vec<str> {
+    [
+        "ffprobe", "-v", "error", "-select_streams", "${v.index}", "-read_intervals", "${secondes(depuis_ms)}%+$APRES_S",
+        "-show_entries", "packet=pts_time,dts_time,duration_time", "-of", "json=compact=1", "-i", s.chemin.clone(),
+    ]
+}
+
+priv fn ms_lus(t: Option<str>) -> i64 { entier_ms(std.num.parse_f64(t ?? "") ?? 0.0) }
+
+/// La fin de la dernière image d'une réponse de ffprobe, si elle tombe avant `depuis_ms`. `.None` : il y en a une plus loin,
+/// ou aucune, et l'on n'en sait rien.
+pub fn fin_des_images(brut: [u8], depuis_ms: i64) -> Option<i64> {
+    let sonde = std.json.decode_bytes<SondeImages>(brut) catch { std.json.Bad { .. } => return .None }
+    let fin: i64 = 0
+    for p in sonde.packets {
+        let debut = ms_lus(if p.pts_time is .Some(_) { p.pts_time } else { p.dts_time })
+        if debut >= depuis_ms { return .None }
+        fin = std.num.max(fin, debut + ms_lus(p.duration_time))
+    }
+    if fin > 0 { .Some(fin) } else { .None }
+}
+
+/// Où finit l'image, si c'est avant `depuis_ms`. ffprobe part de la dernière image clé : un dixième de seconde.
+fn image_finie(p: Plan, depuis_ms: i64) -> Option<i64> needs { Processus } {
+    let .Some(v) = image_de(p.source) else { return .None }
+    let zero = if p.horloge_fichier { 0 } else if debut_du_fichier(p.source.chemin) is .Some(t) { t } else { return .None }
+    let brut = Processus.capturer(commande_dernieres_images(p.source, v, depuis_ms + zero), PLAFOND_SONDE, DELAI_SONDE_MS) catch { Panne { .. } => return .None }
+    if fin_des_images(brut, depuis_ms + zero) is .Some(fin) && fin > zero { .Some(fin - zero) } else { .None }
+}
+
 priv fn entier_ms(s: f64) -> i64 { if s > 0.0 && s < 5_184_000.0 { (s * 1000.0 + 0.5).to_i64() } else { 0 } }
 
 /// En dessous, un son plus court que l'image n'est qu'un arrondi : ffmpeg le complète tout seul.

@@ -54,8 +54,9 @@ struct Seance {
 @derive(Copy)
 struct Mourant { pid: i32, depuis: u64 }
 
-/// Un index déjà lu. `.None` : le fichier n'en a pas.
-struct IndexLu { chemin: str, index: Option<Index>, depuis: u64 }
+/// Un index déjà lu. `.None` : le fichier n'en a pas. `item` dit quel fichier c'était : un autre peut avoir pris sa
+/// place, sous le même chemin.
+struct IndexLu { item: str, chemin: str, index: Option<Index>, depuis: u64 }
 
 struct Etat {
     seances: Vec<Seance>,
@@ -112,11 +113,12 @@ fn pret(p: Passe, n: u64) -> bool {
     close(p) || b < p.morceaux.len() || (!p.plan.copie && n + 1 < nombre(p.plan.bornes))
 }
 
-/// Le segment que la passe est en train de produire.
-fn tete(p: Passe) -> u64 {
-    if p.morceaux.is_empty() { return p.premier }
-    segment_a(p.plan.bornes, p.morceaux[p.morceaux.len() - 1].ms + MARGE_MS)
-}
+/// Le segment où tombe son dernier morceau.
+priv fn atteint(p: Passe) -> u64 { segment_a(p.plan.bornes, p.morceaux[p.morceaux.len() - 1].ms + MARGE_MS) }
+
+/// Le segment que la passe est en train de produire. Là où des images clés se suivent de trop près, une copie part de bien
+/// avant son premier segment (`entree`) : elle n'est pas en retard pour autant.
+fn tete(p: Passe) -> u64 { if p.morceaux.is_empty() { p.premier } else { std.num.max(p.premier, atteint(p)) } }
 
 /// La passe va-t-elle produire ce segment tout de suite ? Plus loin, une passe neuve est plus rapide.
 fn bientot(p: Passe, n: u64) -> bool { vivante(p) && n >= p.premier && n >= tete(p) && n <= tete(p) + 1 }
@@ -170,7 +172,7 @@ fn fin_reelle(e: Etat, plan: Plan, n: u64) -> Option<i64> {
         if p.morceaux.is_empty() {
             if n >= p.premier { return .Some(borne(plan.bornes, p.premier)) }
         } else {
-            if n > tete(p) { return .Some(borne(plan.bornes, tete(p) + 1)) }
+            if n > atteint(p) { return .Some(borne(plan.bornes, atteint(p) + 1)) }
         }
     }
     .None

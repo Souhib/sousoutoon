@@ -28,6 +28,8 @@ priv const DELAI_LECTURE: u64 = 3_000_000_000
 priv const DELAI_TERM: u64 = 5_000_000_000
 priv const JOURNAL_MAX: u64 = 65_536
 priv const POSITION_MAX: i64 = 5_184_000_000
+/// Le code de ffmpeg (EINVAL) quand aucune image ne lui est venue.
+priv const RIEN_RECU: i32 = 234
 
 /// Ce qu'il faut faire pour servir un segment, décidé sous le verrou et fait dehors.
 enum Suite {
@@ -107,6 +109,11 @@ priv fn suivre(mut e: Etat, i: u64, id: u64, maintenant: u64) needs { Processus 
     e.seances[i].passe = .Some(id)
 }
 
+priv fn retenir_fin(mut e: Etat, item: str, ms: i64) {
+    if e.fins_ms.len() >= 1000 { e.fins_ms.clear() }
+    e.fins_ms.insert(item.clone(), ms)
+}
+
 /// Décide quoi faire pour le segment `n`. `ordre` : le rang de cette demande ; seule la plus récente d'une
 /// séance choisit sa passe, sinon une demande abandonnée après un saut tuerait la passe de la suivante.
 /// `lancee` : la passe déjà lancée pour cette même demande ; on n'en lance jamais deux, un fichier qui
@@ -141,8 +148,7 @@ priv fn choisir(mut e: Etat, jeton: str, n: u64, ordre: u64, lancee: Option<u64>
         return .Depassee
     }
     if fin_reelle(e, e.seances[i].plan, n) is .Some(ms) {
-        if e.fins_ms.len() >= 1000 { e.fins_ms.clear() }
-        e.fins_ms.insert(e.seances[i].plan.source.item.clone(), ms)
+        retenir_fin(mut e, e.seances[i].plan.source.item.clone(), ms)
         return .Fini
     }
     if lancee is .Some(id) { return .Ratee(id) }
@@ -365,10 +371,26 @@ priv fn servir(etat: std.sync.Mutex<Etat>, racine: str, jeton: str, n: u64, dela
                 if a_sec { fail Souci.Lent { detail: "disque plein" } }
                 let detail = "segment $n absent de la passe${dernier_mot(etat, racine, passe)}"
                 if disque_en_panne(lire_journal("$racine/p$passe/journal")) { fail Souci.Lent { detail } }
+                if apres_la_derniere_image(etat, passe) { fail .Fini }
                 fail Souci.Rate { detail }
             },
         }
     }
+}
+
+/// Une conversion partie après la dernière image n'a rien reçu : ffmpeg n'écrit pas un fichier, et sort en erreur. Ce code
+/// sert à bien d'autres pannes ; on demande donc au fichier s'il lui reste une image, et sinon on retient où il finit.
+priv fn apres_la_derniere_image(etat: std.sync.Mutex<Etat>, passe: u64) -> bool needs { Processus } {
+    let vue = etat.with { e =>
+        match passe_de(e, .Some(passe)) {
+            .Some(p) if e.passes[p].sortie == .Some(.Code(RIEN_RECU)) && !e.passes[p].plan.copie => Option.Some((e.passes[p].plan.clone(), e.passes[p].premier)),
+            _ => Option.None,
+        }
+    }
+    let .Some((plan, premier)) = vue else { return false }
+    let .Some(fin) = image_finie(plan, borne(plan.bornes, premier)) else { return false }
+    etat.with { mut e => retenir_fin(mut e, plan.source.item, fin) }
+    true
 }
 
 /// Un segment d'un seul morceau se sert tel quel ; sinon on colle ses morceaux dans un fichier.
@@ -485,9 +507,9 @@ priv fn index_de(s: Source) -> Option<Index> needs { std.sys.Fs } fails { Refus 
 
 enum Lecture { Connue { index: Option<Index> }, Permise, Attendre }
 
-priv fn demander_index(mut e: Etat, chemin: str, maintenant: u64) -> Lecture {
+priv fn demander_index(mut e: Etat, s: Source, maintenant: u64) -> Lecture {
     e.index = [x.clone() for x in e.index if maintenant < x.depuis + GARDE_INDEX]
-    for x in e.index { if x.chemin == chemin { return .Connue(x.index.clone()) } }
+    for x in e.index { if x.item == s.item && x.chemin == s.chemin { return .Connue(x.index.clone()) } }
     if e.lectures >= LECTURES_MAX { return .Attendre }
     e.lectures += 1
     .Permise
@@ -497,7 +519,7 @@ priv fn index_partage(etat: std.sync.Mutex<Etat>, s: Source) -> Option<Index> ne
     let limite = std.sys.Clock.now() + DELAI_LECTURE
     loop {
         let maintenant = std.sys.Clock.now()
-        let lecture = etat.with { mut e => demander_index(mut e, s.chemin, maintenant) }
+        let lecture = etat.with { mut e => demander_index(mut e, s, maintenant) }
         match lecture {
             .Connue { index } => return index,
             .Permise => break,
@@ -511,7 +533,7 @@ priv fn index_partage(etat: std.sync.Mutex<Etat>, s: Source) -> Option<Index> ne
         e.lectures -= 1
         if lu is .Ok(index) {
             if e.index.len() >= INDEX_MAX { let _ = e.index.try_remove(0) }
-            e.index.push(IndexLu { chemin: s.chemin.clone(), index: index.clone(), depuis })
+            e.index.push(IndexLu { item: s.item.clone(), chemin: s.chemin.clone(), index: index.clone(), depuis })
         }
     }
     match move lu {

@@ -58,6 +58,18 @@ test "ffprobe : sans image, sans durée ou incompréhensible, c'est illisible" {
     ] { assert (try lire_sonde("a", "/x", std.bytes.of_str(texte))).is_err() }
 }
 
+test "où finit l'image, demandé depuis un instant qui la dépasse" {
+    let a = commande_dernieres_images(source_essai(image_essai("hevc", 10)), image_essai("hevc", 10), 1_392_000)
+    // De la dernière image clé avant cet instant, et vingt secondes de plus au pire.
+    assert apres(a, "-read_intervals") == .Some("1392.000%+20") && apres(a, "-select_streams") == .Some("0")
+    // Dans l'ordre du décodage, et un paquet sans instant d'affichage, comme dans les vieux AVI.
+    let r = r#"{"packets":[{"pts_time":"1387.052","dts_time":"1386.9","duration_time":"0.033"},{"pts_time":"1387.119","dts_time":"1387.0","duration_time":"0.033"},{"dts_time":"1387.085"}]}"#
+    assert fin_des_images(std.bytes.of_str(r), 1_392_000) == .Some(1_387_152)
+    // Il reste une image, ne serait-ce qu'une : le programme ne finit pas là.
+    assert fin_des_images(std.bytes.of_str(r), 1_387_119) is .None
+    for rien in ["", "{}", r#"{"packets":[]}"#, r#"{"packets":[{"pts_time":"N/A"}]}"#] { assert fin_des_images(std.bytes.of_str(rien), 1_392_000) is .None }
+}
+
 test "sous-titres voisins : même nom, langue et précisions, numérotés après mille" {
     let noms: Vec<str> = ["Le Film 2.fr.srt", "Le Film.en.sdh.srt", "Le Film.fr.forced.srt", "Le Film.jpg", "Le Film.mkv", "Le Film.srt", "Le Film.pt-br.ass"]
     let v = sous_titres_voisins("/nas/Le Film.mkv", noms)

@@ -105,7 +105,7 @@ L'identifiant d'un élément de Jellyfin vient du chemin de son fichier. Deux ca
   11 min, on les compare pour la grille à venir et les refusés. Changé : pistes, sous-titres, contrôle et refus sont oubliés, et tout
   est relu. L'empreinte entre aussi dans `Source.item`, le nom sous lequel la régie retient ce qu'elle apprend en diffusant (l'image
   finit plus tôt qu'annoncé, la copie échoue) : le nouveau fichier n'en hérite pas. Et un contrôle commencé sur l'ancien n'écrit rien
-  s'il finit après le remplacement. Reste l'index des images clés, gardé 10 min par chemin : ce peut être encore celui de l'ancien.
+  s'il finit après le remplacement. L'index des images clés, gardé 10 min en mémoire, l'est sous ce nom et ce chemin ensemble.
 
 Le catalogue se relit tous les quarts d'heure, et rien ne s'écrit si rien n'a bougé. Pendant une partie, il attend
 la fin, six heures au plus. Mais on n'apprend que ce que Jellyfin sait : sur un stockage réseau, il ne voit pas les fichiers bouger, et
@@ -127,6 +127,9 @@ Ce que des essais sur de vrais fichiers ont appris. À respecter :
 - L'index fait foi pour l'instant d'une image clé, pas ffmpeg, qui la date parfois trop tôt : pour boucher un trou
   (elle est seulement rangée à sa place), ou parce que deux durées arrondies se chevauchent, et il perd alors son décalage
   d'affichage (jusqu'à 330 ms). Dans ce cas la régie récrit ce décalage dans le morceau (`fmp4.blood`).
+- Une image clé suivie d'une autre à moins de 0,3 s ne se vise pas : la passe part de la précédente, parfois plusieurs segments plus
+  tôt. Ses premiers morceaux ne sont pas demandés, et ne disent pas qu'elle est en retard (`tete`). Prise pour telle, elle privait le
+  film de copie pendant une heure, pour tout le monde.
 - `movflags=+frag_discont+skip_sidx` : sans `skip_sidx`, ffmpeg date mal (jusqu'à 330 ms) l'image clé des hevc à GOP ouvert.
 - Pas de premier segment copié en 4 s : on bascule en repli, et on s'en souvient une heure (une minute si c'est le disque).
 - La carte décode h264 8 bits, hevc et av1. **Pas le mpeg2** : la nôtre l'annonce, mais rend des carrés verts avec un
@@ -137,17 +140,37 @@ Ce que des essais sur de vrais fichiers ont appris. À respecter :
   n'annonce pas. Le segmenteur suit chaque image clé (`-hls_time 0.001`), et l'encodeur n'en ajoute pas (`-g 1000`).
 - Le repli part 250 ms avant son premier segment `n`, et cet élan tombe dans `(n-1).ts`, que personne ne demande. Le
   désentrelacement mange ses deux premières images et l'AAC rate sa première trame : c'est là qu'ils les perdent.
-- Il date sa première image du départ (`setpts`, après le désentrelacement) : certains fichiers ne commencent qu'à
-  0,1 à 0,5 s. `avoid_negative_ts` se coupe aussi dans les options du segmenteur, sinon la passe partie de zéro est décalée d'une image.
+- **Une image garde l'instant que lui donne un mkv** (`-fps_mode vfr -enc_time_base 1:90000`), en h264, hevc et av1 non entrelacés.
+  D'office, ffmpeg les range sur une grille à la cadence annoncée. Or un mkv sur quarante l'annonce de travers : « 23,81 » pour
+  23,976 (42 ms au lieu de 41,7), « 30,3 » pour 29,97. Une image se perdait toutes les 6 s, ou se répétait toutes les 3 s, et deux
+  passes ne se rejoignaient pas à la même.
+  Ailleurs, la grille est juste et elle sert : un AVI ne rend rien quand l'image ne bouge pas, et ffmpeg comble ; un h264 entrelacé
+  peut annoncer 50 trames pour 25 images, et l'encodeur, qui répartit son débit sur la cadence annoncée, n'en donnerait que la
+  moitié. Hors mkv, elle cache aussi une recherche imprécise. Dans un m2ts, ffmpeg part jusqu'à une demi-seconde après l'instant
+  demandé, et comble. Dans un AVI, il arrondit cet instant à une image près et en laisse passer une d'avant : elle prendrait la coupe
+  du départ (voir ci-dessous), et les numéros glisseraient d'un. Ne pas juger là-dessus par `horloge_fichier` : des mkv dont l'index
+  ne sert pas perdraient leur correction.
+- La première image d'un programme en prend le début : certains fichiers ne commencent qu'à 0,1 à 0,5 s. Sur la grille, dans le
+  filtre (`setpts`, après le désentrelacement), d'où que parte la passe. Quand les images gardent leur instant, à la sortie de
+  l'encodeur (`setts`), en tête de programme seulement ; ailleurs, le départ de la passe est la première des coupes demandées. Une
+  image n'en prend qu'une : sans aucune dans l'élan, la première prendrait celle du segment, et les numéros glisseraient d'un.
+  `avoid_negative_ts` se coupe aussi dans les options du segmenteur, sinon la passe partie de zéro est décalée d'une image.
+- **Jamais `-autoscale 0` tant que la taille de sortie dépend de l'entrée** (`cadre`). Si l'image change de taille en route, l'encodeur
+  de la carte lit hors de sa mémoire, et la nôtre s'est bloquée pour toute la machine, jusqu'au redémarrage. Sans cette option,
+  ffmpeg s'arrête proprement (code 218). Un défaut reste donc : un fichier fait de deux encodages mis bout à bout ne se convertit
+  pas au-delà du raccord. Piste, jamais essayée : donner à `scale_vaapi` une taille en nombres, qu'un raccord ne peut pas changer.
 - À la fin du fichier, ffmpeg vide le décodeur d'un coup dans les filtres, sans rien encoder entre-temps. Avec les dix surfaces d'usage,
   `scale_vaapi` en manque (« Cannot allocate memory », code 244) et les 13 à 16 dernières images se perdent. D'où un seul fil de
-  décodage (chacun retient une image, et la carte n'en va pas plus vite) et vingt surfaces de plus par filtre.
+  décodage (chacun retient une image, et la carte n'en va pas plus vite) et vingt surfaces de plus par filtre. Pas en HDR : l'image
+  y passe par la mémoire, rien ne se perd, et un seul fil retardait le sixième segment de 0,4 s.
 - `deinterlace_vaapi` attend l'image suivante pour rendre chacune, et ne rend jamais la dernière : `tpad` la lui donne deux fois.
 - Le repli lit à 1× avec 20 s d'avance : il n'est jamais suspendu, donc ne rattrape jamais en rafale. Parti dans la dernière
   minute d'un programme, il la fait d'un trait.
 - L'index d'un fichier se garde 10 min en mémoire, et 6 lectures au plus à la fois : un stockage muet ne bloque pas les autres.
 - `Source.duree_ms` est la fin de l'image, pas du fichier : le son dépasse parfois d'une minute. Si l'image finit
-  encore plus tôt, la séance se dit perdue, et rouverte elle connaît la vraie fin.
+  encore plus tôt, la séance se dit perdue, et rouverte elle connaît la vraie fin. Une conversion partie après la dernière image
+  n'écrit rien et sort en erreur (code 234, qui sert aussi à d'autres pannes) : on demande alors au fichier où il finit
+  (`ffprobe`, un dixième de seconde). S'il lui reste une image, c'est bien une panne.
 - Le son est toujours réencodé, sans trou : `aresample=48000,aresample=async=1:min_hard_comp=…:first_pts=…`. Le silence remplace ce qui ne
   se décode pas (un trou fige le navigateur), et le départ, multiple de 1024, donne les mêmes trames à toutes les passes.
   En deux temps, car `first_pts` se compte à la cadence d'entrée : un son à 44 100 Hz partirait près d'un dixième du programme trop tard.
@@ -229,8 +252,10 @@ jusqu'à trente, et tout de suite si le fichier est remplacé.
   (`lecteur/orphelines.ts`) et, dans ces flux, ne saute jamais dans le tampon : il rouvre une séance.
 - **Un décodeur qui tombe** (onglet longtemps caché, carte réveillée, image abîmée dans le fichier) se remplace sans rien
   convertir : même endroit, l'ancienne image restant à l'écran. Deux chutes en 20 s sur le même programme : on demande une
-  conversion (« 1080 »), que ffmpeg mène à bien malgré l'image abîmée. Une troisième : panne. En différé, une chute dans les
-  5 dernières secondes est la fin du programme. hls.js, lui, viderait la vidéo et tournerait en rond : on l'en empêche.
+  conversion (« 1080 »), que ffmpeg mène à bien malgré l'image abîmée. Une troisième : panne. Une réouverture qui échoue avant sa
+  première image compte aussi. Le programme se reconnaît à sa chaîne et à son numéro : déjà passé, il n'est plus dans la grille.
+  En différé, une chute dans les 5 dernières secondes est la fin du programme. hls.js, lui, viderait la vidéo et tournerait en rond :
+  on l'en empêche. Et Chrome met en pause une vidéo dont le décodeur tombe : cette pause-là n'est pas celle du spectateur.
 - **Deux scripts** : le site, et hls.js, chargé au repos ou à la première entrée. Environ 115 Ko chacun, une fois compressés.
 - Sans rien d'autre : `npm run faux` puis `npm run dev`. Le faux serveur joue le contrat entier et ses pannes (`/faux/…`).
 

@@ -198,10 +198,8 @@ priv fn a_rendre_ms(s: Source) -> i64 needs { Processus, std.sys.Fs } {
         _ => return 0,
     }
     if !part_de_zero(i) { return 0 }
-    let args: Vec<str> = ["ffprobe", "-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", "-i", s.chemin.clone()]
-    let brut = Processus.capturer(args, 100, DELAI_SONDE_MS) catch { Panne { .. } => return 0 }
-    let t = std.num.parse_f64(std.text.from_utf8_lossy(brut).trim()) ?? 0.0
-    if t > -10.0 && t < 10.0 { (t * 1000.0).to_i64() } else { 0 }
+    let t = debut_du_fichier(s.chemin) ?? 0
+    if t > -10_000 && t < 10_000 { t } else { 0 }
 }
 
 /// Lit tout le fichier et dit s'il est diffusable. `dossier` est à ce programme seul : il y reste un

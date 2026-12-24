@@ -24,7 +24,7 @@ fn plan_essai(image: Piste, copie: bool) -> Plan {
 }
 
 /// Ce que fait à l'image toute passe de repli dont le premier segment commence à 15 s : elle part un peu avant.
-priv const COUPE: str = "trim=start=14.750,setpts=if(eq(N\\,0)\\,14.750/TB\\,PTS),"
+priv const COUPE: str = "trim=start=14.750,"
 
 /// La valeur qui suit l'option `nom`.
 fn apres(args: [str], nom: str) -> Option<str> {
@@ -104,7 +104,7 @@ test "repli : la carte ne décode que ce qu'elle décode juste" {
 
 test "repli : l'entrelacé est désentrelacé, par la carte ou sans elle" {
     // Le désentrelacement mange les premières images : c'est ce qui en sort qu'on cale au début du segment.
-    let calage = COUPE.strip_prefix("trim=start=14.750,") ?? ""
+    let calage = "setpts=if(eq(N\\,0)\\,14.750/TB\\,PTS),"
     assert filtre_de(plan_essai(Piste { entrelace: true, ..image_essai("h264", 8) }, false))?.contains("tpad=stop=1:stop_mode=clone,deinterlace_vaapi=extra_hw_frames=20,${calage}scale_vaapi")
     assert filtre_de(plan_essai(Piste { entrelace: true, ..image_essai("mpeg2video", 8) }, false))?.contains("yadif,${calage}scale=")
     assert !filtre_de(plan_essai(image_essai("h264", 8), false))?.contains("deinterlace")
@@ -139,7 +139,9 @@ test "repli : les coupes tombent sur la grille du programme, d'où que parte la 
     for n in 0..7u64 {
         let a = commande_passe(p, n, "/d")?
         // Des instants du fichier, et les mêmes pour toutes les passes : une expression compterait depuis leur départ.
-        assert apres(a, "-force_key_frames") == .Some(std.text.join(toutes.slice(n, 7), ","))
+        // Le départ de la passe en est une : sinon, sans image entre lui et le segment, les numéros glisseraient d'un.
+        let depart = if n == 0 { "" } else { "${secondes(n.to_i64() * 3000 - 250)}," }
+        assert apres(a, "-force_key_frames") == .Some("$depart${std.text.join(toutes.slice(n, 7), ",")}")
         // Le segmenteur coupe à chacune, et l'encodeur n'en ajoute pas.
         assert apres(a, "-hls_time") == .Some("0.001") && apres(a, "-g") == .Some("1000")
         // L'élan prend le numéro d'avant : le premier segment garde le sien.
@@ -149,7 +151,7 @@ test "repli : les coupes tombent sur la grille du programme, d'où que parte la 
     // Un reste trop court est rendu au dernier segment : ffmpeg ne doit pas y couper.
     let q = Plan { bornes: decouper_repli(21_300), ..p.clone() }
     assert q.bornes == [0, 3000, 6000, 9000, 12_000, 15_000, 18_000, 21_300]
-    assert apres(commande_passe(q, 6, "/d")?, "-force_key_frames") == .Some("18")
+    assert apres(commande_passe(q, 6, "/d")?, "-force_key_frames") == .Some("17.750,18")
     // Un programme sans fin tient encore dans un argument de Linux, 128 Kio.
     let long = Plan { bornes: decouper_repli(299_990_000), ..p.clone() }
     let liste = apres(commande_passe(long, 0, "/d")?, "-force_key_frames") ?? ""
@@ -165,7 +167,9 @@ test "repli : la carte garde de quoi rendre les dernières images, que le décod
         let i = texte.split(" -i ")
         assert i[0].contains("-threads 1 -extra_hw_frames 8 -ss") && !i[1].contains("-threads")
     }
-    assert commande_passe(plan_essai(Piste { sdr: false, ..image_essai("hevc", 10) }, false), 5, "/d")?.contains("-threads")
+    // La HDR passe par la mémoire : elle garde ses surfaces de plus, et tous ses fils, plus rapides.
+    let h = std.text.join(commande_passe(plan_essai(Piste { sdr: false, ..image_essai("hevc", 10) }, false), 5, "/d")?, " ")
+    assert h.contains("-extra_hw_frames 8 -ss") && !h.contains("-threads")
     // Le processeur, lui, décode avec tous ses fils, et sa réserve grandit à la demande.
     let l = commande_passe(plan_essai(image_essai("mpeg2video", 8), false), 5, "/d")?
     assert !l.contains("-threads") && !(apres(l, "-vf") ?? "").contains("extra_hw_frames")
@@ -181,8 +185,47 @@ test "repli : l'horloge du fichier est gardée, ou ramenée à zéro si elle com
     assert !b.contains("-seek_timestamp")
     let c = commande_passe(p, 0, "/d")?
     assert !c.contains("-ss")
-    // La première image est datée du début du segment : les coupes tombent sur celles de la liste.
-    assert (apres(c, "-vf") ?? "").starts_with("setpts=if(eq(N\\,0)\\,0.000/TB\\,PTS),scale_vaapi=")
+    assert (apres(c, "-vf") ?? "").starts_with("scale_vaapi=")
+}
+
+test "repli : une image garde l'instant du fichier, sauf où la grille de ffmpeg est juste et sert" {
+    let hdr = Piste { sdr: false, ..image_essai("hevc", 10) }
+    let entrelacee = Piste { entrelace: true, ..image_essai("h264", 8) }
+    for (v, garde) in [
+        (image_essai("h264", 8), true), (image_essai("hevc", 10), true), (image_essai("av1", 8), true), (hdr, true),
+        (entrelacee, false), (image_essai("mpeg2video", 8), false), (image_essai("mpeg4", 8), false), (image_essai("vc1", 8), false),
+    ] {
+        for incruste in [false, true] {
+            for n in [0u64, 5] {
+                let a = commande_passe(Plan { incruste: if incruste { .Some(2) } else { .None }, ..plan_essai(v, false) }, n, "/d")?
+                // Aucune de ces commandes ne laisse changer la taille en route : l'encodeur de la carte lirait hors de sa mémoire,
+                // et la carte se bloque pour toute la machine.
+                assert !a.contains("-autoscale")
+                assert apres(a, "-fps_mode") == (if garde { Option.Some("vfr") } else { Option.None })
+                assert apres(a, "-enc_time_base") == (if garde { Option.Some("1:90000") } else { Option.None })
+                // La première image se cale à la sortie, au début du programme seulement ; ailleurs, le départ est une coupe de
+                // plus. Sur la grille, c'est le filtre qui la cale, d'où que parte la passe.
+                let filtre = apres(a, "-vf") ?? apres(a, "-filter_complex") ?? ""
+                assert filtre.contains("setpts=if(eq(N\\,0)") == !garde
+                assert apres(a, "-bsf:v") == (if garde && n == 0 { Option.Some("setts=pts=if(eq(N\\,0)\\,0\\,PTS):dts=if(eq(N\\,0)\\,DTS-PTS\\,DTS)") } else { Option.None })
+                assert (apres(a, "-force_key_frames") ?? "").starts_with("14.750,15,") == (garde && n == 5)
+            }
+        }
+    }
+}
+
+test "repli : seul un mkv arrondit ses instants ; les autres fichiers gardent la grille, qui comble ce que leur recherche laisse" {
+    // Un avi, un Blu-ray (m2ts), un mp4 ; et un mkv sans index utilisable, qui a besoin de ses instants même quand ffmpeg
+    // ramène son horloge à zéro.
+    for (conteneur, garde) in [("avi", false), ("mpegts", false), ("mp4", false), ("mkv", true)] {
+        let p = Plan { horloge_fichier: false, ..plan_essai(image_essai("h264", 8), false) }
+        p.source.conteneur = conteneur.clone()
+        let a = commande_passe(p, 5, "/d")?
+        assert a.contains("-fps_mode") == garde && a.contains("-enc_time_base") == garde
+        assert (apres(a, "-vf") ?? "").starts_with("setpts=if(eq(N\\,0)\\,14.750/TB\\,PTS),scale_vaapi=") == !garde
+        assert (apres(a, "-force_key_frames") ?? "").starts_with(if garde { "14.750,15,18," } else { "15,18," })
+        assert commande_passe(p, 0, "/d")?.contains("-bsf:v") == garde
+    }
 }
 
 test "le son part de l'image clé, sur la grille commune à toutes les passes, et dure autant que l'image" {
