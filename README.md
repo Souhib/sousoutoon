@@ -2,7 +2,7 @@
 
 ![Une façade au crépuscule. Cinq fenêtres allumées sous leurs stores, et dans chacune une télé qui tourne.](docs/images/facade.jpg)
 
-*L'accueil du site. Sur toutes les images de ce dépôt, les programmes sont inventés ou du domaine public.*
+*L'accueil du site, chez moi, un soir de décembre. Chaque fenêtre montre ce qui passe à cet instant.*
 
 Dans une médiathèque, il faut choisir. Une télé, on l'allume et quelque chose passe déjà.
 
@@ -92,10 +92,18 @@ flowchart LR
 - **La façade est une scène 3D calculée d'avance**, avec une image de lumière par lampe. Le navigateur les colore et les
   additionne en direct, selon l'heure et selon ce qui passe sur chaque chaîne.
 
-![Un film en cours, les cinq stores en haut. En bas, une corde à linge tendue du début à la fin du programme, avec une pince, une ampoule et le film suivant qui pend.](docs/images/lecteur.jpg)
+![Un épisode en cours, les cinq stores en haut. En bas, une corde à linge tendue du début à la fin du programme, avec une pince, une ampoule et le programme suivant qui pend.](docs/images/lecteur.jpg)
 
-*Un autre soir, sur la chaîne Films. La corde va du début à la fin du programme. La pince à linge dit où l'on en est, l'ampoule où
+*Le même soir, sur la chaîne Séries. La corde va du début à la fin du programme. La pince à linge dit où l'on en est, l'ampoule où
 en est le direct : ici, au même endroit.*
+
+![Un animé joue dans la fenêtre, sa fiche est écrite sur le volet, et dix affiches sèchent sur la corde avec leur heure.](docs/images/suite.jpg)
+
+*La suite de la chaîne Animés, qui sèche sur la corde.*
+
+![Deux écrans de téléphone. À gauche, la façade avec Films en grand. À droite, un animé, sa corde et la suite dessous.](docs/images/telephone.jpg)
+
+*Sur un téléphone.*
 
 ## L'essayer
 
@@ -119,7 +127,8 @@ et ne sont pas clés en main.
 ## Ce que ce dépôt n'est pas
 
 Je ne cherche pas de contributions : je publie ce projet pour en montrer l'idée. Le code est là pour être lu, sans licence libre.
-Il n'y a ici ni film ni série. Ma télé, elle, reste réservée à la maison : pas d'adresse à visiter.
+Il n'y a ici ni film ni série : seulement des captures d'écran, où les images et les titres restent à leurs ayants droit.
+Ma télé, elle, est réservée à la maison : pas d'adresse à visiter.
 
 ## Pour creuser
 
