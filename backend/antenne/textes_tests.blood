@@ -1,0 +1,190 @@
+/// Tests des modules qui ne touchent à rien : langues, français, programmes.
+namespace antenne
+
+test "le français et l'anglais se reconnaissent, même courts ou avec des noms propres" {
+    for t in [
+        "Une paire de gardiens de phare…",
+        "Dans l’observatoire du mont Perdu, 38 savants et leur \"Patron\" préparent un voyage vers la Lune.",
+        "Barbenfouillis, un vieux savant barbu, est avide d'aventures et de nouvelles étoiles.",
+        "Deux savants que tout oppose.",
+    ] { assert langue_du_texte(t) == .Some("fr") }
+    for t in [
+        "The Night Rocket has always carried the dreamers of the Earth to the far side of the Moon.",
+        "After the fall of his rocket, a professor returns home.",
+        "A son forgets his umbrella.",
+    ] { assert langue_du_texte(t) == .Some("en") }
+    for t in ["", "2012", "夏の日", "Un robo que sale mal en la ciudad, y los ladrones no saben adónde ir con el dinero.", "Der Hund und die Katze sind Freunde"] {
+        assert langue_du_texte(t) is .None
+    }
+}
+
+test "titres : deux-points à la française, tiret séparateur, apostrophe" {
+    for (brut, voulu) in [
+        ("Night Rocket: Arrival", "Night Rocket\u{a0}: Arrival"),
+        ("Night Rocket - Arrival", "Night Rocket\u{a0}: Arrival"),
+        ("Nosferatu – Minuit", "Nosferatu\u{a0}: Minuit"),
+        ("Fantômas: Paris - Minuit", "Fantômas\u{a0}: Paris – Minuit"),
+        ("Fantômas : Paris", "Fantômas\u{a0}: Paris"),
+        ("L'Âge de craie", "L’Âge de craie"),
+        ("Belle-Étoile", "Belle-Étoile"),
+        ("8:15 pour Brest", "8:15 pour Brest"),
+        ("  Où est passée Zoé !  ", "Où est passée Zoé\u{a0}!"),
+    ] { assert soigner_titre(brut) == voulu }
+    assert meme_titre("Night Rocket: Arrival", "NIGHT ROCKET – Arrival")
+    assert !meme_titre("Fantômas 2", "Fantômas 3") && !meme_titre("The Rocket", "Rocket")
+}
+
+test "genres : traduits, dédoublés, trois au plus" {
+    assert genres_francais(["Sci-Fi & Fantasy", "Drama", "Fantastique", "Horror"]) == ["Science-fiction", "Fantastique", "Drame"]
+    assert genres_francais(["Drame", "Western"]) == ["Drame", "Western"]
+    let vide: Vec<str> = []
+    assert genres_francais(vide).is_empty()
+}
+
+test "un résumé trop long se coupe à la phrase, ou au mot, jamais dans un caractère" {
+    assert raccourcir(" court ", 100) == "court"
+    assert raccourcir("Première phrase assez longue. Seconde phrase.", 34) == "Première phrase assez longue."
+    assert raccourcir("éééé éééé éééé", 15) == "éééé…"
+    assert raccourcir("ééééééééééé", 5) == "…"
+}
+
+priv fn p(index: i64, genre: str, langue: str, nom: str) -> video.Piste {
+    video.Piste { index, genre: genre.clone(), codec: "x", langue: if langue.is_empty() { .None } else { .Some(langue.clone()) }, nom: nom.clone(), texte: genre == "sous_titre" }
+}
+
+priv fn source(move pistes: Vec<video.Piste>) -> video.Source {
+    video.Source { item: "i", chemin: "/x.mkv", conteneur: "matroska", duree_ms: 1_000_000, pistes }
+}
+
+test "langues : codes de deux ou trois lettres, régions, inconnues" {
+    for c in ["fr", "fre", "fra", "FRE", "fr-CA", "fr_FR"] { assert est_francais(.Some(c.clone())) }
+    assert langue_de(.Some("eng")) == .Some(Langue { iso: "en", nom: "Anglais" })
+    for c in ["", "und", "x", "zxx", "français", "$", "fr eng"] { assert langue_de(.Some(c.clone())) is .None }
+    assert langue_de(.None) is .None
+}
+
+test "noms de pistes : lisibles et tous différents" {
+    let noms = nommer([
+        p(1, "audio", "fre", "VFF 5.1"), p(2, "audio", "fre", "VFQ"), p(3, "audio", "eng", ""), p(4, "audio", "eng", ""),
+        p(5, "audio", "", "Director's commentary"), p(6, "sous_titre", "fre", "Forced"), p(7, "sous_titre", "eng", "SDH"),
+    ])
+    assert noms == ["Français (5.1)", "Français (Québec)", "Anglais", "Anglais, 2", "Langue inconnue (commentaires)", "Français forcés", "Anglais (pour malentendants)"]
+}
+
+test "choix de l'audio : VF, VO, ou ce qu'il y a" {
+    let deux = source([p(0, "video", "", ""), p(1, "audio", "jpn", ""), p(2, "audio", "fra", "")])
+    assert audio_choisi(deux, "vf") == .Some(2) && audio_choisi(deux, "vo") == .Some(1)
+    let une = source([p(1, "audio", "eng", "")])
+    assert audio_choisi(une, "vf") == .Some(1) && audio_choisi(une, "vo") == .Some(1)
+    assert audio_choisi(source([p(0, "video", "", "")]), "vf") is .None
+}
+
+test "choix du sous-titre : les trois réglages, forcés compris" {
+    let s = source([
+        p(1, "audio", "eng", ""), p(2, "audio", "fre", ""), p(3, "sous_titre", "eng", ""),
+        p(4, "sous_titre", "fre", "Forcés"), p(5, "sous_titre", "fre", "Complets"),
+    ])
+    assert sous_titre_choisi(s, .Some(1), "auto") == .Some(5)
+    assert sous_titre_choisi(s, .Some(2), "auto") == .Some(4)
+    assert sous_titre_choisi(s, .Some(2), "toujours") == .Some(5)
+    assert sous_titre_choisi(s, .Some(1), "jamais") is .None
+    // L'image ne sert que faute de texte.
+    let image = source([p(1, "audio", "eng", ""), video.Piste { texte: false, ..p(2, "sous_titre", "fre", "") }, p(3, "sous_titre", "fre", "")])
+    assert sous_titre_choisi(image, .Some(1), "auto") == .Some(3)
+    assert sous_titre_choisi(source([p(1, "audio", "eng", "")]), .Some(1), "toujours") is .None
+}
+
+priv fn ligne() -> depot.Passage {
+    depot.Passage {
+        seq: 3, debut_ms: 10, fin_ms: 20, item: "i", titre: "t", nom: .Some("Night Rocket: Arrival"), nom_titre: .None,
+        resume: .Some("The Night Rocket has always carried the dreamers of the Earth to the far side of the Moon."), annee: .Some(2019), saison: .None, episode: .None,
+        chemin: .None, images: .None, source: .None, controle: .None, essais: .None, sous_titres: .None,
+        titre_nom: .Some("Night Rocket: Arrival"), titre_original: .Some("Night Rocket: Arrival"),
+        titre_resume: .Some("The Night Rocket has always carried the dreamers of the Earth to the far side of the Moon."),
+        titre_annee: .Some(2019), titre_genres: .Some("[\"Action\",\"Science Fiction\"]"), tmdb: .Some("100"),
+        nom_fr: .None, resume_fr: .None, fr_ms: .None,
+    }
+}
+
+priv fn sans_image() -> Images { Images { fond: .None, affiche: .None, logo: .None } }
+
+test "un film : anglais d'abord, français une fois trouvé" {
+    let avant = passage_de("films", ligne(), sans_image())
+    assert francais_manque(ligne())
+    assert avant.titre == "Night Rocket\u{a0}: Arrival" && avant.resume_langue == .Some("en") && avant.titre_original is .None
+    assert avant.sous_titre is .None && avant.genres == ["Action", "Science-fiction"]
+    let trouve = depot.Passage {
+        nom_fr: .Some("La Fusée de minuit"), resume_fr: .Some("La Fusée de minuit a toujours emporté les rêveurs de la Terre vers la face cachée de la Lune."), fr_ms: .Some(5), ..ligne()
+    }
+    let apres = passage_de("films", trouve, sans_image())
+    assert !francais_manque(trouve)
+    assert apres.titre == "La Fusée de minuit" && apres.titre_original == .Some("Night Rocket: Arrival") && apres.resume_langue == .Some("fr")
+    assert std.json.encode(apres).starts_with("{\"seq\":3,\"chaine\":\"films\",\"debut_ms\":10,\"fin_ms\":20,\"titre\":\"La Fusée de minuit\",\"titre_original\":\"Night Rocket: Arrival\",\"sous_titre\":null,")
+}
+
+test "un titre dans une écriture d'ailleurs prend le nom de son dossier" {
+    for t in ["1902", "Fantômas", "Ōsaka", "[NUIT]", "夏の日 Summer"] { assert se_lit(t) }
+    for t in ["चाँद की यात्रा", "夏の日", "நிலா 2"] { assert !se_lit(t) }
+    let vues = Vues { dossier: "/media/films/Chand Ki Yatra (1923)", fond: .None, affiche: .None, logo: .None }
+    let ailleurs = depot.Passage { titre_nom: .Some("चाँद की यात्रा"), titre_original: .Some("चाँद की यात्रा"), images: .Some(std.json.encode(vues)), ..ligne() }
+    let a = passage_de("films", ailleurs.clone(), sans_image())
+    assert a.titre == "Chand Ki Yatra" && a.titre_original == .Some("चाँद की यात्रा")
+    // Sans dossier à lui, il garde le sien.
+    assert passage_de("films", depot.Passage { images: .None, ..ailleurs }, sans_image()).titre == "चाँद की यात्रा"
+}
+
+test "un épisode porte le titre de sa série, et un nom qui n'est pas un numéro" {
+    let e = depot.Passage {
+        nom: .Some("Épisode 1"), nom_titre: .Some("Le Phare"), titre_nom: .Some("Le Phare"), titre_original: .None, saison: .Some(1), episode: .Some(1),
+        resume: .Some("Une lampe s'éteint dans la tempête et le port est plongé dans le noir."), ..ligne()
+    }
+    let a = passage_de("series", e, sans_image())
+    assert a.titre == "Le Phare" && a.sous_titre is .None && a.saison == .Some(1) && a.resume_langue == .Some("fr")
+    assert passage_de("series", depot.Passage { nom: .Some("Secrets"), ..e.clone() }, sans_image()).sous_titre == .Some("Secrets")
+    assert passage_de("series", depot.Passage { nom: .Some("Le Phare.S02E09.VF"), ..e }, sans_image()).sous_titre is .None
+}
+
+test "une fiche absente donne quand même un programme" {
+    let nu = depot.Passage { nom: .None, titre_nom: .None, titre_original: .None, resume: .None, titre_resume: .None, titre_genres: .Some("pas du JSON"), ..ligne() }
+    let a = passage_de("films", nu, sans_image())
+    assert a.titre == "Titre inconnu" && a.resume is .None && a.resume_langue is .None && a.genres.is_empty()
+}
+
+test "configuration : valeurs par défaut, et messages qui nomment la variable" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/cle", "0123456789abcdef\n")?
+        std.sys.write_text("/mdp", "motdepasse")?
+        std.sys.write_text("/vide", "\n")?
+        let base = std.sys.EnvMap.from([
+            ("SOUSOUTOON_ORIGINE", "https://sousoutoon.exemple.test/"), ("SOUSOUTOON_CLE_JELLYFIN", "/cle"),
+            ("SOUSOUTOON_BD", "postgres://a@127.0.0.1:5432/a"), ("SOUSOUTOON_BD_MDP", "/mdp"), ("SOUSOUTOON_ADMIN", " Alice@Exemple.test "),
+            ("SOUSOUTOON_BIBLIOTHEQUE_SERIES", "0123456789abcdef0123456789abcde1"), ("SOUSOUTOON_BIBLIOTHEQUE_ANIMES", "0123456789abcdef0123456789abcde2"),
+            ("SOUSOUTOON_BIBLIOTHEQUE_DESSINS_ANIMES", "0123456789ABCDEF0123456789ABCDE3"),
+            ("SOUSOUTOON_BIBLIOTHEQUE_FILMS", "0123456789abcdef0123456789abcde4"), ("SOUSOUTOON_BIBLIOTHEQUE_SPECTACLES", "0123456789abcdef0123456789abcde5"),
+            ("SOUSOUTOON_DOSSIERS", "/media/films=Videos/Les films:/media/series=Series"),
+        ])?
+        provide { std.sys.Env.Fixed(base.clone()) } {
+            let c = lire_config()?
+            assert c.port == 8350 && c.origine == "https://sousoutoon.exemple.test" && c.admin == "alice@exemple.test"
+            assert c.cle == "0123456789abcdef" && c.nas == "/mnt/nas-antenne" && c.release == "inconnue"
+            assert c.salles == "" && c.bibliotheques.len() == 5 && c.bibliotheques.lookup("dessins-animes") == .Some("0123456789abcdef0123456789abcde3")
+            assert c.dossiers == [Dossier { chez_lui: "/media/films", chez_nous: "Videos/Les films" }, Dossier { chez_lui: "/media/series", chez_nous: "Series" }]
+        }
+        for (nom, valeur) in [
+            ("SOUSOUTOON_PORT", "abc"), ("SOUSOUTOON_PORT", "70000"), ("SOUSOUTOON_ORIGINE", "tv.exemple.fr"), ("SOUSOUTOON_ORIGINE", "https://a/b"),
+            ("SOUSOUTOON_CLE_JELLYFIN", "/absent"), ("SOUSOUTOON_CLE_JELLYFIN", "/vide"), ("SOUSOUTOON_NAS", "/mnt/nas"), ("SOUSOUTOON_CACHE", "relatif"),
+            ("SOUSOUTOON_BD", "mysql://x"), ("SOUSOUTOON_SALLES", "ftp://x"),
+            // Absente, trop courte, pas de l'hexadécimal, avec des tirets, et la même que celle des séries.
+            ("SOUSOUTOON_BIBLIOTHEQUE_ANIMES", " "), ("SOUSOUTOON_BIBLIOTHEQUE_FILMS", "0123456789abcdef"),
+            ("SOUSOUTOON_BIBLIOTHEQUE_FILMS", "0123456789abcdef0123456789abcdeg"), ("SOUSOUTOON_BIBLIOTHEQUE_FILMS", "01234567-89ab-cdef-0123-456789ab"),
+            ("SOUSOUTOON_BIBLIOTHEQUE_SPECTACLES", "0123456789abcdef0123456789abcde1"),
+            ("SOUSOUTOON_DOSSIERS", " "), ("SOUSOUTOON_DOSSIERS", "/media/films"), ("SOUSOUTOON_DOSSIERS", "media/films=Films"),
+            ("SOUSOUTOON_DOSSIERS", "/media/films=/Films"), ("SOUSOUTOON_DOSSIERS", "/media/films=../Films"), ("SOUSOUTOON_DOSSIERS", "/media/films=Films:"),
+        ] {
+            provide { std.sys.Env.Fixed(base.clone().set(nom, valeur)?) } {
+                let r = try lire_config()
+                assert r is .Err(f) && f.detail.contains(nom)
+            }
+        }
+    }
+}

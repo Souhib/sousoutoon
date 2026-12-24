@@ -1,0 +1,105 @@
+/// Les réponses de Jellyfin, réduites aux champs utiles. Les clés inconnues sont ignorées par
+/// défaut ; une clé absente OU `null` donne `.None` pour un champ `Option`.
+namespace jellyfin
+
+/// Un élément de `/Items` : série, épisode, film ou spectacle. Seuls `Id` et `Name` sont exigés.
+///
+/// Pas de pistes ici, et ce n'est pas un oubli : demander `MediaSources` ou `MediaStreams` fait ouvrir
+/// chaque fichier à Jellyfin. C'est long, et un NAS qui se tait bloque ses fils (docs/architecture.md, décision 5).
+///
+/// `Genres` est `Option` alors que Jellyfin envoie toujours un tableau : `default: true` ne couvre
+/// que l'absence, un `null` ferait échouer la page entière.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "PascalCase")
+pub struct Element {
+    pub id: str,
+    pub name: str,
+    pub original_title: Option<str>,
+    pub overview: Option<str>,
+    pub genres: Option<Vec<str>>,
+    pub production_year: Option<i64>,
+    pub parent_id: Option<str>,
+    pub run_time_ticks: Option<i64>,
+    pub date_created: Option<str>,
+    pub premiere_date: Option<str>,
+    pub community_rating: Option<f64>,
+    pub official_rating: Option<str>,
+    pub series_id: Option<str>,
+    pub series_name: Option<str>,
+    pub index_number: Option<i64>,
+    pub index_number_end: Option<i64>,
+    pub parent_index_number: Option<i64>,
+    pub path: Option<str>,
+    pub provider_ids: Option<Fournisseurs>,
+    pub image_tags: Option<Images>,
+    pub backdrop_image_tags: Option<Vec<str>>,
+    pub parent_backdrop_item_id: Option<str>,
+    pub parent_backdrop_image_tags: Option<Vec<str>>,
+    pub parent_logo_item_id: Option<str>,
+    pub parent_logo_image_tag: Option<str>,
+    pub series_primary_image_tag: Option<str>,
+}
+
+/// L'identifiant de l'élément chez les bases de films. Seul TMDB sert, pour chercher le français.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "PascalCase")
+pub struct Fournisseurs { pub tmdb: Option<str> }
+
+/// Les images propres à l'élément, par genre. La valeur change avec l'image.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "PascalCase")
+pub struct Images { pub primary: Option<str>, pub logo: Option<str> }
+
+/// Un résultat de `/Items/RemoteSearch`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "PascalCase")
+pub struct Trouve { pub name: Option<str>, pub overview: Option<str> }
+
+/// Une page de `/Items`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "PascalCase")
+pub struct Page {
+    pub items: Vec<Element>,
+    pub total_record_count: u64,
+    pub start_index: u64 = 0,
+}
+
+/// Décode une page. L'erreur dit quel champ, à quel octet.
+pub fn Page.lire(texte: str) -> Page fails { std.json.Bad } { std.json.decode<Page>(texte)? }
+
+/// Le `StartIndex` de la page suivante, ou `.None` quand tout est lu.
+pub fn Page.suivante(p: Page) -> Option<u64> {
+    let fin = p.start_index + p.items.len()
+    if p.items.is_empty() || fin >= p.total_record_count { .None } else { .Some(fin) }
+}
+
+/// La durée en millisecondes. Jellyfin compte en « ticks » de 100 ns. Moins d'une milliseconde n'en est pas une.
+pub fn Element.duree_ms(e: Element) -> Option<i64> {
+    if e.run_time_ticks is .Some(t) && t >= 10_000 { .Some(t / 10_000) } else { .None }
+}
+
+/// Le jour de sa première diffusion, en ms depuis 1970 ; `.None` si on ne le connaît pas.
+///
+/// Un épisode que Jellyfin a reconnu porte un jour, donc une heure ronde. À un autre, il donne faute de mieux
+/// l'instant où le fichier a été fabriqué, à la seconde près : cela ne dit rien de l'œuvre.
+pub fn Element.jour_de_diffusion(e: Element) -> Option<i64> {
+    let .Some(t) = date_ms(e.premiere_date) else { return .None }
+    if t % programmation.HEURE_MS == 0 { .Some(t) } else { .None }
+}
+
+/// Un caractère nul dans un de ses textes ? PostgreSQL les refuse tous, et toute la bibliothèque avec.
+pub fn Element.porte_un_nul(e: Element) -> bool {
+    if e.id.contains("\0") || e.name.contains("\0") { return true }
+    let tmdb: Option<str> = if e.provider_ids is .Some(p) { p.tmdb.clone() } else { .None }
+    for texte in [e.original_title.clone(), e.overview.clone(), e.path.clone(), tmdb] {
+        if texte is .Some(t) && t.contains("\0") { return true }
+    }
+    false
+}
+
+/// Une date Jellyfin (`2020-01-02T03:04:05.0670891Z`, sept décimales) en ms depuis 1970.
+/// `.None` si elle est absente ou illisible : une date abîmée ne doit pas bloquer le catalogue.
+pub fn date_ms(d: Option<str>) -> Option<i64> {
+    let .Some(s) = d else { return .None }
+    try { .Some(std.i64.div_floor(std.time.parse_rfc3339(s)?.ns, 1_000_000)) } catch { std.Malformed { .. } => .None }
+}

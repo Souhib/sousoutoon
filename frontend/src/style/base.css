@@ -1,0 +1,172 @@
+@font-face {
+  font-family: Lalezar;
+  src: url("../polices/Lalezar.woff2") format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: Beiruti;
+  font-weight: 200 900;
+  src: url("../polices/Beiruti.woff2") format("woff2");
+  font-display: swap;
+}
+:root {
+  color-scheme: dark;
+  --chaux: #f6ead3;
+  --chaux-2: #dccdb2;
+  --encre: #231711;
+  /* L'ampoule, c'est le direct, et rien d'autre. */
+  --ampoule: #ffc56b;
+  --volet: #0d2c4a;
+  --nuit: #0b0f13;
+  --series: #8c3426;
+  --animes: #2f5d49;
+  --dessins-animes: #9a6114;
+  --films: #255580;
+  --spectacles: #7a2640;
+  --sortie: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* La taille des commandes suit l'écran : 16 px à 1440 par 900, davantage sur une télé. */
+  --corps: clamp(14px, min(1.112vw, 1.778vh), 38px);
+}
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  background: var(--nuit);
+  color: var(--chaux);
+  overscroll-behavior: none;
+}
+body {
+  font:
+    400 16px/1.35 Beiruti,
+    "Segoe UI",
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  -webkit-user-select: none;
+}
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+h1,
+h2,
+h3,
+.titre-peint {
+  font-family: Lalezar, Impact, sans-serif;
+  font-weight: 400;
+  line-height: 1;
+}
+[hidden] {
+  display: none !important;
+}
+.definitions {
+  position: absolute;
+}
+.lecteur-seul {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.icone {
+  width: 1.3em;
+  height: 1.3em;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* --- un geste : tous les boutons de texte du site --- */
+.geste {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55em;
+  min-height: 2.6em;
+  padding: 0.3em 0.9em 0.25em;
+  font-size: max(16px, 1.15em);
+  font-weight: 600;
+  line-height: 1.15;
+  border-radius: 3px;
+  transition:
+    background-color 0.14s,
+    color 0.14s,
+    scale 0.14s;
+}
+@media (pointer: coarse) {
+  .geste,
+  .ciel .geste {
+    min-height: 44px;
+  }
+}
+.geste .icone {
+  margin-top: -0.08em;
+}
+.geste:active {
+  scale: 0.96;
+}
+.geste:focus {
+  outline: none;
+}
+.geste.fort {
+  box-shadow: inset 0 0 0 2px var(--chaux);
+}
+.geste.direct {
+  background: var(--ampoule);
+  color: var(--encre);
+}
+@media (hover: hover) {
+  .geste:hover {
+    background: #f6ead326;
+  }
+  .geste.direct:hover {
+    background: #ffd48f;
+  }
+}
+.geste:focus-visible {
+  background: var(--chaux);
+  color: var(--encre);
+}
+.geste.direct:focus-visible {
+  outline: 3px solid var(--chaux);
+  outline-offset: 3px;
+  background: var(--ampoule);
+}
+.geste:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01s !important;
+    animation-duration: 0.01s !important;
+    animation-delay: 0s !important;
+  }
+}
+
+/* --- les étages de la page : la scène, les textes de la façade, l'image, les commandes --- */
+.immeuble {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+}

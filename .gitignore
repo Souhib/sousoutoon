@@ -1,0 +1,30 @@
+# Dépendances et constructions
+node_modules/
+dist/
+coverage/
+.vite/
+.blood/
+backend/bin/
+__pycache__/
+.ruff_cache/
+venv/
+.venv/
+
+# Réglages et secrets d'une installation : ils vivent hors du dépôt
+.env
+*.env
+!*.env.example
+*.apikey
+*.mdp
+*.key
+*.pem
+
+# Des relevés de médiathèque (backend/outils/echantillons.sh)
+echantillons/
+
+# Restes de travail
+*.partiel
+*.dump
+*.log
+frontend/captures/
+.DS_Store

@@ -1,0 +1,11 @@
+# Généré par deploy/install-release.sh. Ne pas modifier sur le serveur.
+[Unit]
+Description=sousoutoon+ : sauvegarde quotidienne
+
+[Timer]
+OnCalendar=*-*-* 05:40:00 Europe/Paris
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

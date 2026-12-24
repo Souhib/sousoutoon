@@ -1,0 +1,363 @@
+/// L'index des images clés d'un mkv, lu dans le fichier lui-même (élément « Cues »), sans sous-processus.
+///
+/// Le fichier vient du dehors : toute longueur, toute position et tout calcul sont vérifiés. Un fichier
+/// abîmé rend une erreur, jamais un « trap », qui tuerait toute la télé.
+namespace video
+
+/// Le fichier n'est pas un mkv lisible.
+@derive(Eq, Show)
+pub struct Abime { pub detail: str }
+
+@derive(Eq, Show)
+pub struct Index {
+    /// Instants des images clés de la piste vidéo, strictement croissants, comme les écrit le conteneur.
+    pub cles_ms: Vec<i64>,
+    /// Durée annoncée par le conteneur, 0 si absente.
+    pub duree_ms: i64,
+}
+
+priv const ID_EBML: u64 = 0x1A45_DFA3
+priv const ID_SEGMENT: u64 = 0x1853_8067
+priv const ID_SEEK_HEAD: u64 = 0x114D_9B74
+priv const ID_SEEK: u64 = 0x4DBB
+priv const ID_SEEK_ID: u64 = 0x53AB
+priv const ID_SEEK_POSITION: u64 = 0x53AC
+priv const ID_INFO: u64 = 0x1549_A966
+priv const ID_ECHELLE: u64 = 0x2A_D7B1
+priv const ID_DUREE: u64 = 0x4489
+priv const ID_PISTES: u64 = 0x1654_AE6B
+priv const ID_PISTE: u64 = 0xAE
+priv const ID_PISTE_NUMERO: u64 = 0xD7
+priv const ID_PISTE_GENRE: u64 = 0x83
+priv const ID_PISTE_CODEC: u64 = 0x86
+priv const ID_PISTE_EN_TETE: u64 = 0x63A2
+priv const ID_CUES: u64 = 0x1C53_BB6B
+priv const ID_CUE_POINT: u64 = 0xBB
+priv const ID_CUE_TEMPS: u64 = 0xB3
+priv const ID_CUE_PISTES: u64 = 0xB7
+priv const ID_CUE_PISTE: u64 = 0xF7
+priv const ID_CLUSTER: u64 = 0x1F43_B675
+
+/// Une tête d'élément tient en 12 octets : 4 d'identifiant, 8 de taille.
+priv const TETE_MAX: u64 = 12
+/// Au-delà, ce n'est plus un index ni un en-tête : le fichier ment sur ses tailles.
+priv const PLAFOND_CUES: u64 = 33_554_432
+priv const PLAFOND_ENTETE: u64 = 4_194_304
+/// Un film de quatre heures a une dizaine de milliers d'images clés.
+priv const PLAFOND_CLES: u64 = 200_000
+/// 60 jours en millisecondes : au-delà, un instant est faux.
+priv const PLAFOND_MS: u64 = 5_184_000_000
+
+/// Un élément EBML : `debut..fin` est son contenu.
+@derive(Copy)
+priv struct Element { id: u64, debut: u64, fin: u64 }
+
+/// Où se trouvent les éléments utiles dans le fichier.
+@derive(Copy)
+priv struct Reperes { info: Option<u64> = .None, pistes: Option<u64> = .None, cues: Option<u64> = .None }
+
+priv fn exiger(vrai: bool, sinon: str) fails { Abime } {
+    if !vrai { fail Abime { detail: sinon.clone() } }
+}
+
+priv fn somme(a: u64, b: u64) -> u64 fails { Abime } {
+    a.checked_add(b) catch { std.Overflow { .. } => fail Abime { detail: "position impossible" } }
+}
+
+priv fn octet(o: [u8], a: u64) -> u64 fails { Abime } {
+    exiger(a < o.len(), "fin prématurée")?
+    o[a].to_u64()
+}
+
+/// Longueur en octets d'un nombre EBML : le rang de son premier bit à 1.
+priv fn longueur_nombre(premier: u64) -> u64 fails { Abime } {
+    let masque: u64 = 128
+    for l in 1..9u64 {
+        if premier & masque != 0 { return l }
+        masque >>= 1
+    }
+    fail Abime { detail: "nombre illisible" }
+}
+
+/// Lit la tête placée en `a` dans `o`. `base` est la position de `o` dans son contenant et `limite` la
+/// fin de ce contenant. Une taille inconnue, permise pour un segment écrit en direct, va jusqu'à `limite`.
+priv fn lire_tete(o: [u8], a: u64, base: u64, limite: u64) -> Element fails { Abime } {
+    let l_id = longueur_nombre(octet(o, a)?)?
+    exiger(l_id <= 4, "identifiant illisible")?
+    let id: u64 = 0
+    for i in 0..l_id { id = (id << 8) | octet(o, a + i)? }
+    let b = a + l_id
+    let premier = octet(o, b)?
+    let l_taille = longueur_nombre(premier)?
+    let plein: u64 = (1u64 << (7 * l_taille)) - 1
+    let taille: u64 = premier & ((1u64 << (8 - l_taille)) - 1)
+    for i in 1..l_taille { taille = (taille << 8) | octet(o, b + i)? }
+    let debut = somme(base, b + l_taille)?
+    exiger(debut <= limite, "élément hors du fichier")?
+    let fin = if taille == plein { limite } else { somme(debut, taille)? }
+    Element { id, debut, fin }
+}
+
+/// L'élément placé en `a` dans un contenu déjà lu. Il doit y tenir en entier.
+priv fn enfant(o: [u8], a: u64) -> Element fails { Abime } {
+    let e = lire_tete(o, a, 0, o.len())?
+    exiger(e.fin <= o.len(), "élément coupé")?
+    e
+}
+
+priv fn entier(o: [u8], e: Element) -> u64 fails { Abime } {
+    exiger(e.fin - e.debut <= 8, "entier trop long")?
+    let v: u64 = 0
+    for i in e.debut..e.fin { v = (v << 8) | octet(o, i)? }
+    v
+}
+
+priv fn flottant(o: [u8], e: Element) -> f64 fails { Abime } {
+    let brut = entier(o, e)?
+    match e.fin - e.debut {
+        0 => 0.0,
+        4 => std.f32.from_bits(brut.to_u32()).to_f64(),
+        8 => std.f64.from_bits(brut),
+        _ => fail Abime { detail: "durée illisible" },
+    }
+}
+
+/// Lit exactement `taille` octets : le NAS peut en rendre moins à la fois.
+priv fn lire(fd: std.os.Fd, a: u64, taille: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Abime, std.sys.IoError } {
+    let o = std.bytes.Bytes.with_capacity(taille)
+    while o.len() < taille {
+        if std.sys.Fs.read_at(fd, somme(a, o.len())?, taille - o.len(), mut o)? == 0 { fail Abime { detail: "fichier coupé" } }
+    }
+    o
+}
+
+priv fn tete_a(fd: std.os.Fd, a: u64, limite: u64) -> Element needs { std.sys.Fs } fails { Abime, std.sys.IoError } {
+    exiger(a < limite, "position hors du fichier")?
+    let o = lire(fd, a, std.num.min(TETE_MAX, limite - a))?
+    lire_tete(o, 0, a, limite)?
+}
+
+priv fn contenu(fd: std.os.Fd, a: u64, limite: u64, id: u64, plafond: u64) -> std.bytes.Bytes
+    needs { std.sys.Fs } fails { Abime, std.sys.IoError }
+{
+    let e = tete_a(fd, a, limite)?
+    exiger(e.id == id, "l'index interne ne mène pas où il dit")?
+    exiger(e.fin <= limite && e.fin - e.debut <= plafond, "taille impossible")?
+    lire(fd, e.debut, e.fin - e.debut)?
+}
+
+/// Note les positions données par un « SeekHead », relatives au contenu du segment. Rend un second SeekHead s'il y en a un.
+priv fn lire_seek_head(o: [u8], base: u64, mut plan: Reperes) -> Option<u64> fails { Abime } {
+    let suite: Option<u64> = .None
+    let a: u64 = 0
+    while a < o.len() {
+        let e = enfant(o, a)?
+        if e.id == ID_SEEK {
+            let cible: u64 = 0
+            let position: Option<u64> = .None
+            let b = e.debut
+            while b < e.fin {
+                let c = enfant(o, b)?
+                exiger(c.fin <= e.fin, "élément coupé")?
+                if c.id == ID_SEEK_ID { cible = entier(o, c)? }
+                if c.id == ID_SEEK_POSITION { position = .Some(somme(base, entier(o, c)?)?) }
+                b = c.fin
+            }
+            if position is .Some(_) {
+                match cible {
+                    ID_INFO => plan.info = position,
+                    ID_PISTES => plan.pistes = position,
+                    ID_CUES => plan.cues = position,
+                    ID_SEEK_HEAD => suite = position,
+                    _ => {},
+                }
+            }
+        }
+        a = e.fin
+    }
+    suite
+}
+
+/// Parcourt les éléments de tête du segment, jusqu'au premier paquet d'images, puis suit les SeekHead.
+priv fn plan_du_segment(fd: std.os.Fd, segment: Element) -> Reperes needs { std.sys.Fs } fails { Abime, std.sys.IoError } {
+    let plan = Reperes {}
+    let vus = Reperes {}
+    let suite: Option<u64> = .None
+    let a = segment.debut
+    for _ in 0..64u64 {
+        if a >= segment.fin { break }
+        let e = tete_a(fd, a, segment.fin)?
+        match e.id {
+            ID_CLUSTER => break,
+            ID_INFO => vus.info = .Some(a),
+            ID_PISTES => vus.pistes = .Some(a),
+            ID_CUES => vus.cues = .Some(a),
+            ID_SEEK_HEAD => {
+                let o = contenu(fd, a, segment.fin, ID_SEEK_HEAD, PLAFOND_ENTETE)?
+                let autre = lire_seek_head(o, segment.debut, mut plan)?
+                if autre is .Some(_) { suite = autre }
+            },
+            _ => {},
+        }
+        a = e.fin
+    }
+    // mkvmerge en met parfois un second à la fin du fichier, le seul à connaître les Cues.
+    if plan.cues is .None && suite is .Some(p) {
+        let o = contenu(fd, p, segment.fin, ID_SEEK_HEAD, PLAFOND_ENTETE)?
+        let _ = lire_seek_head(o, segment.debut, mut plan)?
+    }
+    // Ce qu'on a vu de ses yeux passe avant ce qu'annonce l'index interne.
+    if vus.info is .Some(_) { plan.info = vus.info }
+    if vus.pistes is .Some(_) { plan.pistes = vus.pistes }
+    if vus.cues is .Some(_) { plan.cues = vus.cues }
+    plan
+}
+
+/// Échelle de temps en nanosecondes par unité, et durée en unités.
+priv fn lire_info(o: [u8]) -> (u64, f64) fails { Abime } {
+    let echelle: u64 = 1_000_000
+    let duree: f64 = 0.0
+    let a: u64 = 0
+    while a < o.len() {
+        let e = enfant(o, a)?
+        if e.id == ID_ECHELLE { echelle = entier(o, e)? }
+        if e.id == ID_DUREE { duree = flottant(o, e)? }
+        a = e.fin
+    }
+    exiger(echelle > 0 && echelle <= 1_000_000_000, "échelle de temps impossible")?
+    (echelle, duree)
+}
+
+/// Un en-tête hevc (`hvcC`) porte-t-il ses jeux de paramètres, entiers ? Des séries entières en ont un
+/// coupé net après « 00 00 03 », ce qu'un vrai ne fait jamais : ffmpeg s'en passe, Chrome refuse le film. D'autres
+/// n'en ont aucun : Chrome les prend dans l'image, Safari attend sans fin et sans erreur.
+priv fn hvcc_entier(o: [u8]) -> bool fails { Abime } {
+    let vps = false
+    let sps = false
+    let pps = false
+    let a: u64 = 23
+    for _ in 0..octet(o, 22)? {
+        let genre = octet(o, a)? & 0x3F
+        let nombre = (octet(o, a + 1)? << 8) | octet(o, a + 2)?
+        a += 3
+        for _ in 0..nombre {
+            let fin = a + 2 + ((octet(o, a)? << 8) | octet(o, a + 1)?)
+            exiger(fin <= o.len() && fin >= a + 5, "jeu de paramètres coupé")?
+            if genre >= 32 && genre <= 34 && o[fin - 3..fin].eq([0u8, 0, 3]) { return false }
+            if genre == 32 { vps = true }
+            if genre == 33 { sps = true }
+            if genre == 34 { pps = true }
+            a = fin
+        }
+    }
+    vps && sps && pps
+}
+
+/// La première vraie piste vidéo (une affiche en MJPEG n'en est pas une) : son numéro, et si un navigateur
+/// peut la recevoir telle quelle.
+priv fn piste_video(o: [u8]) -> (u64, bool) fails { Abime } {
+    let a: u64 = 0
+    while a < o.len() {
+        let e = enfant(o, a)?
+        if e.id == ID_PISTE {
+            let numero: u64 = 0
+            let genre: u64 = 0
+            let affiche = false
+            let hevc = false
+            let sain = true
+            let b = e.debut
+            while b < e.fin {
+                let c = enfant(o, b)?
+                exiger(c.fin <= e.fin, "élément coupé")?
+                match c.id {
+                    ID_PISTE_NUMERO => numero = entier(o, c)?,
+                    ID_PISTE_GENRE => genre = entier(o, c)?,
+                    ID_PISTE_CODEC => {
+                        affiche = o[c.debut..c.fin].starts_with(b"V_MJPEG")
+                        hevc = o[c.debut..c.fin].starts_with(b"V_MPEGH")
+                    },
+                    ID_PISTE_EN_TETE => sain = hvcc_entier(o[c.debut..c.fin]) catch { Abime { .. } => false },
+                    _ => {},
+                }
+                b = c.fin
+            }
+            if genre == 1 && !affiche { return (numero, sain || !hevc) }
+        }
+        a = e.fin
+    }
+    fail Abime { detail: "aucune piste vidéo" }
+}
+
+priv fn en_ms(unites: u64, echelle: u64) -> i64 fails { Abime } {
+    let ns = unites.checked_mul(echelle) catch { std.Overflow { .. } => fail Abime { detail: "instant impossible" } }
+    let ms = ns / 1_000_000
+    exiger(ms <= PLAFOND_MS, "instant impossible")?
+    ms.to_i64()
+}
+
+priv fn lire_cues(o: [u8], piste: u64, echelle: u64) -> Vec<i64> fails { Abime } {
+    let cles: Vec<i64> = []
+    let a: u64 = 0
+    while a < o.len() {
+        let point = enfant(o, a)?
+        if point.id == ID_CUE_POINT {
+            let temps: Option<u64> = .None
+            let pour_nous = false
+            let b = point.debut
+            while b < point.fin {
+                let c = enfant(o, b)?
+                exiger(c.fin <= point.fin, "élément coupé")?
+                if c.id == ID_CUE_TEMPS { temps = .Some(entier(o, c)?) }
+                if c.id == ID_CUE_PISTES {
+                    let d = c.debut
+                    while d < c.fin {
+                        let p = enfant(o, d)?
+                        exiger(p.fin <= c.fin, "élément coupé")?
+                        if p.id == ID_CUE_PISTE && entier(o, p)? == piste { pour_nous = true }
+                        d = p.fin
+                    }
+                }
+                b = c.fin
+            }
+            if pour_nous && temps is .Some(t) {
+                exiger(cles.len() < PLAFOND_CLES, "trop d'images clés")?
+                cles.push(en_ms(t, echelle)?)
+            }
+        }
+        a = point.fin
+    }
+    cles.sort()
+    cles.dedup()
+    cles
+}
+
+/// Lit l'index d'un mkv ouvert. `.None` : fichier lisible, mais qui ne peut pas se copier, faute d'index des
+/// images clés ou d'un en-tête que les navigateurs acceptent.
+pub fn lire_index(fd: std.os.Fd) -> Option<Index> needs { std.sys.Fs } fails { Abime, std.sys.IoError } {
+    let total = std.sys.Fs.size(fd)?
+    let entete = tete_a(fd, 0, total)?
+    exiger(entete.id == ID_EBML, "pas un mkv")?
+    let segment = tete_a(fd, entete.fin, total)?
+    exiger(segment.id == ID_SEGMENT, "segment absent")?
+    // Un fichier coupé annonce plus long qu'il n'est : on s'arrête à ce qui existe.
+    if segment.fin > total { segment.fin = total }
+    let plan = plan_du_segment(fd, segment)?
+    let .Some(a_info) = plan.info else { return .None }
+    let .Some(a_pistes) = plan.pistes else { return .None }
+    let .Some(a_cues) = plan.cues else { return .None }
+    let (echelle, duree) = lire_info(contenu(fd, a_info, segment.fin, ID_INFO, PLAFOND_ENTETE)?)?
+    let (piste, sain) = piste_video(contenu(fd, a_pistes, segment.fin, ID_PISTES, PLAFOND_ENTETE)?)?
+    if !sain { return .None }
+    let cles_ms = lire_cues(contenu(fd, a_cues, segment.fin, ID_CUES, PLAFOND_CUES)?, piste, echelle)?
+    if cles_ms.is_empty() { return .None }
+    // `to_u64` borne : une durée négative ou infinie devient 0 ou une valeur refusée par `en_ms`.
+    let duree_ms = en_ms((duree * echelle.to_f64() / 1_000_000.0).to_u64(), 1_000_000)?
+    .Some(Index { cles_ms, duree_ms })
+}
+
+/// Ouvre et lit l'index du fichier `chemin`.
+pub fn index_mkv(chemin: str) -> Option<Index> needs { std.sys.Fs } fails { Abime, std.sys.IoError } {
+    let fd = std.sys.Fs.open(chemin, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    lire_index(fd)?
+}

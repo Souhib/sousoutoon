@@ -1,0 +1,189 @@
+/// Lancer, suivre et arrêter des programmes sans jamais les attendre : un ffmpeg figé par le NAS
+/// (état D) ne meurt pas, et rien ici ne doit rester pendu à lui.
+namespace video
+
+pub const SIGKILL: i32 = 9
+pub const SIGTERM: i32 = 15
+/// Numéros de Linux.
+pub const SIGCONT: i32 = 18
+pub const SIGSTOP: i32 = 19
+
+@derive(Copy, Eq, Show)
+pub enum Fin { Vit, Code { c: i32 }, Tue { s: i32 } }
+
+/// Un programme qui n'a pas rendu ce qu'on attendait de lui.
+@derive(Eq, Show)
+pub struct Panne { pub detail: str }
+
+pub shareable service Processus {
+    /// Lance `args` sous `nice`, dans son propre groupe ; ses erreurs s'ajoutent au fichier `journal`.
+    fn lancer(args: Vec<str>, journal: str) -> i32 fails { std.sys.IoError }
+    /// Rend la sortie de `args`, au plus `plafond` octets et `delai_ms`.
+    fn capturer(args: Vec<str>, plafond: u64, delai_ms: u64) -> std.bytes.Bytes fails { Panne }
+    /// Ne bloque jamais. Une fois la fin rendue, ce numéro est oublié.
+    fn relever(pid: i32) -> Fin
+    /// Signale un de nos enfants. S'il est déjà parti, rien : son numéro a pu resservir.
+    fn signaler(pid: i32, sig: i32)
+    /// Tue sans attendre, et se charge du reste : l'appelant oublie ce numéro.
+    fn abandonner(pid: i32)
+}
+
+/// `oublies` : tués et abandonnés, à relever au passage pour ne pas laisser de zombie.
+struct Enfants { vivants: Vec<std.sys.IoChild>, oublies: Vec<i32> }
+
+priv fn aucun() -> std.sync.Mutex<Enfants> {
+    std.sync.Mutex.new(Enfants { vivants: Vec.new_linear<std.sys.IoChild>(), oublies: [] })
+}
+
+/// À la fin de l'application : lâcher les poignées sans attendre personne.
+priv fn lacher(move m: std.sync.Mutex<Enfants>) needs { std.sys.Process } {
+    let Enfants { vivants, oublies: _ } = m.into_inner()
+    vivants.drain_with { move c => { let _ = detacher(move c) } }
+}
+
+pub layer Processus.Vivants: Processus needs { std.sys.Process, std.sys.Clock } {
+    let enfants: std.sync.Mutex<Enfants> = aucun()
+    defer lacher(move enfants)
+    fn lancer(args: Vec<str>, journal: str) -> i32 fails { std.sys.IoError } {
+        let c = ouvrir_enfant(args, move .Null, move .File { path: journal.clone(), append: true })?
+        enfants.with { mut e => adopter(mut e, move c) }
+    }
+    fn capturer(args: Vec<str>, plafond: u64, delai_ms: u64) -> std.bytes.Bytes fails { Panne } {
+        let c = ouvrir_enfant(args, move .Capture, move .Null) catch {
+            std.sys.IoError { kind, .. } => fail Panne { detail: "lancement impossible ($kind)" },
+        }
+        let issue = ecouter(mut c, plafond, std.sys.Clock.now() + delai_ms * 1_000_000)
+        enfants.with { mut e =>
+            let pid = adopter(mut e, move c)
+            // Déjà relevé s'il a fini de lui-même : son numéro vaut 0 et il s'en va tout de suite.
+            oublier(mut e, pid)
+        }
+        match move issue {
+            .Ok(o) => o,
+            .Err(e) => fail e,
+        }
+    }
+    fn relever(pid: i32) -> Fin {
+        enfants.with { mut e =>
+            moissonner(mut e)
+            relever_enfant(mut e, pid)
+        }
+    }
+    fn signaler(pid: i32, sig: i32) { enfants.with { mut e => signaler_enfant(e, pid, sig) } }
+    fn abandonner(pid: i32) { enfants.with { mut e => oublier(mut e, pid) } }
+}
+
+priv fn ouvrir_enfant(args: Vec<str>, move stdout: std.sys.Stream, move stderr: std.sys.Stream) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError }
+{
+    let tous: Vec<str> = ["-n", "10"]
+    for a in args { tous.push(a.clone()) }
+    let cmd = std.sys.Command { program: "nice", args: tous, cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout, stderr, own_group: true, reset_sigpipe: true })?
+}
+
+/// Lâche une poignée. `close` et `abort`, eux, attendraient la mort de l'enfant.
+priv fn detacher(move c: std.sys.IoChild) -> u32 needs { std.sys.Process } {
+    match move c.detach() {
+        .Ok(p) => p,
+        .Err(e) => {
+            let std.sys.IoDetachError { child, error: _ } = move e
+            child.abort()
+            0
+        },
+    }
+}
+
+priv fn adopter(mut e: Enfants, move c: std.sys.IoChild) -> i32 {
+    let pid = c.pid().to_i32()
+    e.vivants.push_linear(move c)
+    pid
+}
+
+priv fn rang_de(e: Enfants, pid: i32) -> Option<u64> {
+    for i in 0..e.vivants.len_linear() { if e.vivants[i].pid().to_i32() == pid { return .Some(i) } }
+    .None
+}
+
+priv fn relever_enfant(mut e: Enfants, pid: i32) -> Fin needs { std.sys.Process } {
+    // Inconnu de nous : déjà parti, et déjà relevé.
+    let .Some(i) = rang_de(e, pid) else { return .Tue(0) }
+    let fin: Fin = match (try e.vivants[i].try_wait()) {
+        .Ok(.None) => return .Vit,
+        .Ok(.Some(std.sys.Exit.Code { code })) => .Code(code.to_i32()),
+        .Ok(.Some(std.sys.Exit.Signal { number })) => .Tue(number.to_i32()),
+        .Ok(.Some(std.sys.Exit.Unknown)) => .Tue(0),
+        .Err(_) => .Tue(0),
+    }
+    retirer(mut e, i)
+    fin
+}
+
+priv fn retirer(mut e: Enfants, i: u64) needs { std.sys.Process } {
+    let n = e.vivants.len_linear()
+    if i >= n { return }
+    e.vivants.swap(i, n - 1)
+    let c = e.vivants.pop_linear() catch { std.NotFound => return }
+    let _ = detacher(move c)
+}
+
+/// Le seul processus à toucher est celui-là : `nice` se change en ffmpeg, qui n'a pas d'enfant.
+priv fn signaler_enfant(e: Enfants, pid: i32, sig: i32) needs { std.sys.Process } {
+    if pid <= 1 || rang_de(e, pid) is .None { return }
+    // Échouer veut dire qu'il vient de partir : c'est ce qu'on voulait.
+    let _ = (try std.sys.Process.kill(pid.to_u64(), sig)).is_ok()
+}
+
+priv fn oublier(mut e: Enfants, pid: i32) needs { std.sys.Process } {
+    signaler_enfant(e, pid, SIGKILL)
+    e.oublies.push(pid)
+    moissonner(mut e)
+}
+
+priv fn moissonner(mut e: Enfants) needs { std.sys.Process } {
+    let restent: Vec<i32> = []
+    for i in 0..e.oublies.len() {
+        let pid = e.oublies[i]
+        if relever_enfant(mut e, pid) is .Vit { restent.push(pid) }
+    }
+    e.oublies = restent
+}
+
+/// Lit la sortie d'un enfant jusqu'au bout, et attend sa fin, sans dépasser `limite`.
+priv fn ecouter(mut c: std.sys.IoChild, plafond: u64, limite: u64) -> Result<std.bytes.Bytes, Panne> needs { std.sys.Clock } {
+    let o = std.bytes.Bytes.new()
+    loop {
+        let t = std.sys.Clock.now()
+        if t >= limite { return .Err(Panne { detail: "trop lent" }) }
+        let n = c.read_stdout_within(mut o, limite - t) catch {
+            std.sys.IoError { kind, .. } => return .Err(Panne { detail: "lecture interrompue ($kind)" }),
+        }
+        if n == 0 { break }
+        if o.len() > plafond { return .Err(Panne { detail: "réponse trop longue" }) }
+    }
+    let reste = std.u64.saturating_sub(limite, std.sys.Clock.now())
+    match (try c.wait_within(reste)) {
+        .Ok(.Some(std.sys.Exit.Code { code: 0 })) => .Ok(o),
+        .Ok(.Some(fin)) => .Err(Panne { detail: "$fin" }),
+        .Ok(.None) => .Err(Panne { detail: "trop lent" }),
+        .Err(_) => .Err(Panne { detail: "fin inconnue" }),
+    }
+}
+
+/// Lance `args` et suit sa fin sans s'y pendre : au bout de `delai_ms`, ou si la tâche est annulée, il
+/// est tué et abandonné, et la réponse est `.Vit`. `avance` regarde où il en est ; faux l'arrête aussi.
+fn executer(args: Vec<str>, journal: str, delai_ms: u64, avance: || -> bool) -> Fin
+    needs { Processus, std.sys.Clock } fails { std.sys.IoError }
+{
+    let pid = Processus.lancer(args, journal)?
+    let limite = std.sys.Clock.now() + delai_ms * 1_000_000
+    loop {
+        let fin = Processus.relever(pid)
+        if !(fin is .Vit) { return fin }
+        if std.sys.Clock.now() >= limite || std.tasks.scope_cancelled() || !avance() {
+            Processus.abandonner(pid)
+            return .Vit
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}

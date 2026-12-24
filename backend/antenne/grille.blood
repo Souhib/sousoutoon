@@ -1,0 +1,183 @@
+/// La grille et le catalogue : ce qui décide des programmes. Un tour raté ne casse rien, le suivant
+/// reprend d'où en est la base.
+namespace antenne
+
+/// Douze heures et au moins seize programmes d'avance : le site en montre onze.
+priv const POLITIQUE: programmation.Politique = programmation.Politique { minimum: 16 }
+/// Gardés en mémoire pour tenir pendant une panne de la base.
+priv const EN_MEMOIRE: i64 = 36
+/// En dessous, l'entretien de la grille ne se fait plus depuis des heures.
+priv const GRILLE_COURTE_MS: i64 = 21_600_000
+pub const SANS_FIN: i64 = std.i64.MAX
+
+pub fn dire(texte: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(texte) }
+
+/// Attend. Faux si l'application s'arrête.
+pub fn dormir(ms: i64) -> bool needs { std.tasks.Tasks } {
+    std.tasks.sleep(std.time.millis(ms)) catch { std.tasks.Cancelled { .. } => return false }
+    true
+}
+
+/// Un ennui qui dure ne s'écrit qu'une fois, à son début et à sa fin.
+pub fn alerter(cle: str, message: str) needs { Carnet, std.sys.Stdio } {
+    if Carnet.constater(cle, message, SANS_FIN) { dire("alerte : $message") }
+}
+
+pub fn retablir(cle: str) needs { Carnet, std.sys.Stdio } {
+    if Carnet.lever(cle) { dire("rétabli : $cle") }
+}
+
+pub fn base_en_panne(e: sql.Error) needs { Carnet, std.sys.Stdio } {
+    alerter("base_muette", "La base ne répond pas : ${nature_sql(e)}.")
+}
+
+/// Relit une chaîne en base et la montre : programmes, images et titres français compris.
+pub fn rafraichir(chaine: str, sel: str, l: Lieux) needs { Etat, sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let lus = depot.autour(chaine, depot.maintenant_ms(), EN_MEMOIRE)?
+    if lus.is_empty() { return }
+    let passages = [en_grille(chaine, p, sel, l) for p in lus]
+    Etat.poser(chaine, passages, depot.maintenant_ms())
+}
+
+/// L'heure `suivant` est-elle venue ? Plus loin que `pas`, c'est l'horloge de la machine qui a été corrigée en
+/// arrière : attendre qu'elle rattrape son erreur laisserait les chaînes vides tout ce temps.
+pub fn est_l_heure(t: i64, suivant: i64, pas: i64) -> bool { t >= suivant || suivant - t > pas }
+
+priv fn rouvrir_les_ecartes() -> bool needs { Carnet, sql.Db, std.sys.Clock, std.sys.Stdio } {
+    let n = depot.rouvrir(depot.maintenant_ms()) catch {
+        e => {
+            base_en_panne(e)
+            return false
+        },
+    }
+    if n > 0 { dire("fichiers : $n écartés auparavant, à réexaminer") }
+    true
+}
+
+/// Le programme en cours n'est plus au catalogue : son titre a mieux à montrer (l'épisode 1 vient d'arriver après un
+/// hors-série), ou Jellyfin l'a perdu de vue. On ne coupe pas les gens pour autant, tant que son fichier est là.
+priv fn menager_l_antenne(chaine: str, mut c: programmation.Catalogue, l: Lieux) needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    for p in depot.autour(chaine, depot.maintenant_ms(), 1)? {
+        if c.duree(p.item) is .Some(_) || p.controle == .Some(2) { continue }
+        let .Some(chemin) = chemin_du_nas(p.chemin ?? "", l) else { continue }
+        if std.sys.Fs.exists(chemin) ?? true { c.laisser_finir(p.item) }
+    }
+}
+
+/// Rend leur chance aux fichiers écartés dont l'heure est venue, puis prolonge la grille des cinq chaînes. Vrai
+/// si la base a répondu.
+pub fn tour_grille(sel: str, l: Lieux) -> bool
+    needs { Etat, Carnet, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    if !rouvrir_les_ecartes() { return false }
+    for d in definitions() {
+        try {
+            let catalogue = depot.lire_catalogue(d.id)?
+            menager_l_antenne(d.id, mut catalogue, l)?
+            let plan = depot.entretenir(d.id, catalogue, POLITIQUE)?
+            if plan.couper_a is .Some(_) { dire("grille : ${d.id}, programme en cours retiré, on passe au suivant") }
+            rafraichir(d.id, sel, l)?
+        } catch {
+            // Rien à diffuser pour l'instant : « grille_courte » le dira plus bas.
+            programmation.Refus.CatalogueVide => continue,
+            programmation.Refus.HorlogeFausse => dire("grille : l'horloge de la machine est fausse"),
+            std.os.Errno { .. } => dire("grille : plus de hasard"),
+            e => {
+                base_en_panne(e)
+                return false
+            },
+        }
+    }
+    retablir("base_muette")
+    let t = depot.maintenant_ms()
+    let courtes: Vec<str> = []
+    let vides: Vec<str> = []
+    for d in definitions() {
+        let suite = Etat.passages(d.id)
+        if suite.is_empty() || suite[suite.len() - 1].vu.fin_ms - t < GRILLE_COURTE_MS { courtes.push(d.nom.clone()) }
+        if Etat.programme(d.id, .None, t) is .None { vides.push(d.nom.clone()) }
+    }
+    if courtes.is_empty() { retablir("grille_courte") } else {
+        alerter("grille_courte", "Moins de six heures de programmes d'avance : ${std.text.join(courtes, ", ")}.")
+    }
+    if vides.is_empty() { retablir("antenne_vide") } else {
+        alerter("antenne_vide", "Rien à l'antenne en ce moment : ${std.text.join(vides, ", ")}.")
+    }
+    true
+}
+
+/// Une grosse perte n'est crue qu'au bout de six heures : le temps qu'on rebranche un disque.
+priv const DOUTE_MS: i64 = 21_600_000
+
+/// Ce qu'on retient d'une lecture du catalogue à l'autre. Les clés sont des chaînes.
+pub struct Releve {
+    /// Quand croire à une grosse perte, si elle est toujours là.
+    priv doutes: Map<str, i64>,
+    /// Le plus de fichiers qu'on ait comptés, et quand.
+    priv hauts: Map<str, (u64, i64)>,
+    /// L'empreinte de ce qu'on a écrit en dernier : relire quatre fois par heure ne doit pas réécrire autant.
+    priv ecrits: Map<str, str>,
+}
+
+pub fn Releve.vierge() -> Releve { Releve { doutes: Map.new(), hauts: Map.new(), ecrits: Map.new() } }
+
+/// À quoi comparer une lecture : au plus haut des six dernières heures. Une bibliothèque qui se vide en plusieurs fois
+/// passerait sinon inaperçue. `connus` : ce que la base en a aujourd'hui.
+priv fn Releve.plus_haut(mut r: Releve, chaine: str, connus: u64, t: i64) -> u64 {
+    if r.hauts.lookup(chaine) is .Some((n, quand)) && n > connus && !est_l_heure(t, quand + DOUTE_MS, DOUTE_MS) { return n }
+    r.hauts.insert(chaine.clone(), (connus, t))
+    connus
+}
+
+/// Relit les cinq bibliothèques. Faux s'il faut réessayer bientôt : le catalogue de la base sert
+/// en attendant.
+pub fn tour_catalogue(a: Acces, mut releve: Releve) -> bool needs { Carnet, http.Client, sql.Db, std.sys.Clock, std.sys.Stdio } {
+    let bon = true
+    let muettes: Vec<str> = []
+    let refusees: Vec<str> = []
+    // Une bibliothèque malade n'empêche pas de lire les autres.
+    for d in definitions() {
+        let lu = lire_bibliotheque(a, d) catch {
+            e => {
+                muettes.push("${d.nom}, $e")
+                continue
+            },
+        }
+        try {
+            // Les fichiers, pas les titres : Jellyfin peut garder toutes ses séries et en avoir perdu les épisodes.
+            let t = depot.maintenant_ms()
+            let avant = releve.plus_haut(d.id, depot.nombre_de_fichiers(d.id)?.to_u64(), t)
+            let apres = lu.fiches.len()
+            let doute = releve.doutes.lookup(d.id)
+            let durable = if doute is .Some(quand) { est_l_heure(t, quand, DOUTE_MS) } else { false }
+            if apres == 0 { bon = false }
+            if !credible(avant, apres, durable) {
+                if apres > 0 && doute is .None { releve.doutes.insert(d.id.clone(), t + DOUTE_MS) }
+                if apres == 0 || doute is .None { dire("catalogue : ${d.id} passe de $avant à $apres fichiers, l'ancien est gardé") }
+                continue
+            }
+            // On y croit parce qu'elle dure : c'est la nouvelle mesure, sans quoi la lecture suivante en douterait encore.
+            if durable { releve.hauts.insert(d.id.clone(), (apres, t)) }
+            let _ = releve.doutes.remove(d.id)
+            let empreinte = nom_cache("catalogue", "${lu.titres}${lu.fiches}")
+            if releve.ecrits.lookup(d.id) == .Some(empreinte.clone()) { continue }
+            for nom in lu.ecartes { dire("catalogue : ${d.id}, « $nom » écarté, son texte porte un caractère nul") }
+            depot.enregistrer(d.id, lu.titres, lu.fiches)?
+            releve.ecrits.insert(d.id.clone(), empreinte)
+            dire("catalogue : ${d.id}, ${lu.titres.len()} titres, $apres fichiers")
+        } catch {
+            depot.Refusee { element } => refusees.push("${d.nom}, « $element »"),
+            e => {
+                base_en_panne(e)
+                bon = false
+            },
+        }
+    }
+    if muettes.is_empty() { retablir("jellyfin_muet") } else {
+        alerter("jellyfin_muet", "Jellyfin ne donne plus le catalogue (${std.text.join(muettes, " ; ")}). L'ancien sert toujours.")
+    }
+    if refusees.is_empty() { retablir("catalogue_refuse") } else {
+        alerter("catalogue_refuse", "La base refuse un élément de Jellyfin (${std.text.join(refusees, " ; ")}). L'ancien catalogue sert toujours.")
+    }
+    bon && muettes.is_empty() && refusees.is_empty()
+}

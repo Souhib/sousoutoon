@@ -1,0 +1,256 @@
+/// Ouvrir un programme : le retrouver, choisir ses pistes, borner la position, puis laisser `video`
+/// faire. Et dire à Caddy quel fichier envoyer.
+namespace antenne
+
+/// Un programme passé reste ouvrable sept jours.
+priv const REPLAY_MS: i64 = 604_800_000
+/// Le site prépare le programme suivant 30 s avant son début ; 2 s de plus pour l'écart des horloges.
+priv const AVANCE_MS: i64 = 32_000
+/// Le même refus répété ne fait qu'un ennui, levé après cinq minutes de calme.
+priv const SATURATION_MS: i64 = 300_000
+priv const CODECS: [str; 4] = ["hevc8", "hevc10", "av1", "av1_10"]
+priv const QUALITES: [str; 4] = ["auto", "1080", "720", "480"]
+
+/// Un dossier de la médiathèque : où Jellyfin le voit (`/media/films`), et où il est sous notre montage (`Films`).
+@derive(Eq, Show)
+pub struct Dossier { pub chez_lui: str, pub chez_nous: str }
+
+/// Où sont les choses, pour les ouvriers et les tâches. Aucun secret dedans.
+@derive(Eq, Show)
+pub struct Lieux { pub cache: str, pub nas: str, pub dossiers: Vec<Dossier> }
+
+priv fn est_dans(mot: str, liste: [str]) -> bool {
+    for m in liste { if m == mot { return true } }
+    false
+}
+
+/// Ce que la base sait d'un programme, prêt pour le site.
+pub fn en_grille(chaine: str, brut: depot.Passage, sel: str, l: Lieux) -> EnGrille needs { std.sys.Fs } {
+    let images = images_presentes(l.cache, sel, vues_de(brut))
+    EnGrille { vu: passage_de(chaine, brut, images), brut: brut.clone(), prep: nom_cache(sel, "prep:${brut.item}") }
+}
+
+/// Des programmes, passés compris. Lus en base ; s'ils sont tous en mémoire, pas besoin d'elle.
+pub fn programmes_depuis(chaine: str, seq: i64, n: u64, l: Lieux) -> Vec<EnGrille>
+    needs { Etat, sql.Db, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Rejet }
+{
+    let connus: Vec<EnGrille> = []
+    for p in Etat.passages(chaine) { if p.vu.seq >= seq && connus.len() < n { connus.push(p.clone()) } }
+    if connus.len() == n && connus[0].vu.seq == seq { return connus }
+    try {
+        let sel = depot.secret("noms")?
+        [en_grille(chaine, p, sel, l) for p in depot.depuis(chaine, seq, n.to_i64())?]
+    } catch {
+        std.os.Errno { .. } => fail indisponible("Plus de hasard."),
+        e => fail rejet_de_la_base(e),
+    }
+}
+
+/// Les réglages d'une personne. Base muette : les derniers connus, sinon ceux d'un nouveau venu.
+pub fn reglages_de(personne: str) -> Reglages needs { Carnet, sql.Db } {
+    if Carnet.reglages(personne) is .Some(r) { return r }
+    let reponse: Option<Option<depot.Reglages>> = try depot.lire_reglages(personne)
+    let .Some(lu) = reponse else { return Reglages.defaut() }
+    let r = if lu is .Some(x) { Reglages { langue: x.langue.clone(), sous_titres: x.sous_titres.clone(), voyage: x.voyage == 1 } } else { Reglages.defaut() }
+    Carnet.poser_reglages(personne, r)
+    r
+}
+
+/// Les pistes d'un programme : celles déjà lues, sinon lues maintenant (0,3 s).
+priv fn source_de(p: EnGrille, l: Lieux) -> video.Source needs { Atelier, sql.Db, std.sys.Fs } fails { Rejet } {
+    if p.brut.source is .Some(texte) {
+        if (try std.json.decode<video.Source>(texte)) is .Ok(s) { return s }
+    }
+    let illisible = Rejet { statut: 502u16, code: "illisible", detail: "Ce fichier ne se lit pas." }
+    let .Some(chemin) = chemin_du_nas(p.brut.chemin ?? "", l) else { fail illisible }
+    let s = lire_le_fichier(p.brut.item, chemin) catch { _ => fail illisible }
+    // Base muette : on relira le fichier la prochaine fois.
+    depot.poser_source(p.brut.item, std.json.encode(s)) ?? ()
+    s
+}
+
+priv fn a_la_piste(s: video.Source, index: i64, genre: str) -> Option<video.Piste> {
+    for p in s.pistes { if p.index == index && p.genre == genre { return .Some(p.clone()) } }
+    .None
+}
+
+/// Où commencer. Dans le programme en cours, jamais plus loin que le direct ; au début s'il est à venir.
+pub fn position_voulue(demandee: Option<i64>, debut_ms: i64, fin_ms: i64, duree_ms: i64, t: i64) -> i64 fails { Rejet } {
+    let direct = t - debut_ms
+    let en_cours = t < fin_ms
+    let voulue = match demandee {
+        .Some(p) => if en_cours { std.num.min(p, direct) } else { p },
+        .None if en_cours => direct,
+        .None => fail invalide("Ce programme est terminé : il n'a plus de direct."),
+    }
+    std.num.max(std.num.min(voulue, duree_ms - 1_000), 0)
+}
+
+/// Ce qu'on fond dans l'image. Sans piste choisie, un programme en langue étrangère dont la traduction n'existe
+/// qu'en image la reçoit d'office : rien d'autre ne la montrerait.
+priv fn a_incruster(s: video.Source, d: DemandeSeance, defaut: Option<i64>) -> Option<i64> {
+    if d.audio is .Some(_) || d.incruste is .Some(_) { return d.incruste }
+    let .Some(i) = defaut else { return .None }
+    let .Some(p) = a_la_piste(s, i, "sous_titre") else { return .None }
+    if p.texte || est_force(p) { .None } else { .Some(i) }
+}
+
+/// Une traduction mise d'office demande une conversion : faute de place, mieux vaut le film sans elle que pas de film.
+priv fn ouvrir_au_mieux(d: video.Demande, d_office: bool) -> (video.Ouverte, Option<i64>) needs { video.Regie } fails { video.Refus } {
+    let o = video.Regie.ouvrir(d) catch {
+        video.Refus.Complet if d_office => return (video.Regie.ouvrir(video.Demande { incruste: .None, ..d.clone() })?, .None),
+        e => fail e,
+    }
+    (o, d.incruste)
+}
+
+pub fn ouvrir_seance(qui: Personne, d: DemandeSeance, l: Lieux, t: i64) -> Seance
+    needs { Etat, Carnet, Atelier, video.Regie, sql.Db, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Rejet }
+{
+    if definition(d.chaine) is .None { fail inconnu("Cette chaîne n'existe pas.") }
+    let qualite = d.qualite ?? "auto"
+    if !est_dans(qualite, QUALITES) { fail invalide("Qualité inconnue.") }
+    let codecs: Vec<str> = [c.clone() for c in CODECS if (d.codecs ?? []).contains(c)]
+
+    let p = match Etat.programme(d.chaine, d.seq, t) {
+        .Some(trouve) => trouve,
+        .None => {
+            let .Some(seq) = d.seq else { fail inconnu("Rien n'est à l'antenne.") }
+            if seq < 0 { fail inconnu("Ce programme n'existe pas.") }
+            let lus = programmes_depuis(d.chaine, seq, 1, l)?
+            if lus.is_empty() || lus[0].vu.seq != seq { fail inconnu("Ce programme n'existe pas.") }
+            lus[0].clone()
+        },
+    }
+    if p.vu.debut_ms > t + AVANCE_MS { fail Rejet { statut: 409u16, code: "pas_encore", detail: "Ce programme n'a pas commencé." } }
+    if p.vu.fin_ms < t - REPLAY_MS { fail inconnu("Ce programme est passé depuis plus de sept jours.") }
+
+    let s = source_de(p, l)?
+    let position_ms = position_voulue(d.position_ms, p.vu.debut_ms, p.vu.fin_ms, s.duree_ms, t)?
+    let r = reglages_de(qui.id)
+    let audio: Option<i64> = match d.audio {
+        .Some(i) => {
+            if a_la_piste(s, i, "audio") is .None { fail invalide("Cette piste audio n'existe pas.") }
+            d.audio
+        },
+        .None => audio_choisi(s, r.langue),
+    }
+    if d.incruste is .Some(i) {
+        let bon = if a_la_piste(s, i, "sous_titre") is .Some(x) { !x.texte } else { false }
+        if !bon { fail invalide("Ce sous-titre ne s'incruste pas.") }
+    }
+    let sous_titre_defaut = sous_titre_choisi(s, audio, r.sous_titres)
+    let voulu = a_incruster(s, d, sous_titre_defaut)
+    let demande = video.Demande {
+        personne: qui.id.clone(), chaine: d.chaine.clone(), seq: p.vu.seq, source: s.clone(), position_ms, codecs,
+        qualite: qualite.clone(), audio, incruste: voulu,
+    }
+    let (o, incruste) = ouvrir_au_mieux(demande, voulu != d.incruste) catch {
+        video.Refus.Complet => {
+            if Carnet.constater("conversions_saturees", "Trop de conversions à la fois : des spectateurs ont été refusés.", t + SATURATION_MS) {
+                std.sys.Stdio.eprintln("séances : trop de conversions à la fois")
+            }
+            fail Rejet { statut: 503u16, code: "complet", detail: "Trop de spectateurs à la fois sur des films à convertir.", attendre_s: 15 }
+        },
+        video.Refus.Invalide { detail } => fail invalide(detail),
+        autre => {
+            std.sys.Stdio.eprintln("séances : ${p.vu.chaine} ${p.vu.seq} illisible, ${dire_refus(autre)}")
+            fail Rejet { statut: 502u16, code: "illisible", detail: "Ce programme ne se lit pas." }
+        },
+    }
+    Carnet.ouvrir(o.jeton, qui.id, p.prep, t)
+
+    let audios: Vec<video.Piste> = [x.clone() for x in s.pistes if x.genre == "audio"]
+    let textes: Vec<video.Piste> = [x.clone() for x in s.pistes if x.genre == "sous_titre"]
+    let noms_audio = nommer(audios)
+    let noms_texte = nommer(textes)
+    Seance {
+        jeton: o.jeton.clone(),
+        liste: "/api/flux/${o.jeton}/liste.m3u8",
+        mode: o.mode.clone(),
+        passage: p.vu.clone(),
+        position_ms: o.position_ms,
+        duree_ms: o.duree_ms,
+        audio,
+        audios: [Piste { index: audios[i].index, langue: iso_de(audios[i]), nom: noms_audio[i].clone() } for i in 0..audios.len()],
+        sous_titres: [
+            SousTitre {
+                index: textes[i].index, langue: iso_de(textes[i]), nom: noms_texte[i].clone(),
+                genre: if textes[i].texte { "texte" } else { "image" }, force: est_force(textes[i]),
+                url: adresse_sous_titre(o.jeton, p.brut, textes[i]),
+            } for i in 0..textes.len()
+        ],
+        sous_titre_defaut,
+        incruste,
+    }
+}
+
+priv fn iso_de(p: video.Piste) -> Option<str> { if langue_de(p.langue) is .Some(l) { .Some(l.iso.clone()) } else { .None } }
+
+/// `.None` : une image, ou un texte où le contrôle n'a trouvé aucune réplique. Avant le contrôle, l'adresse est
+/// donnée quand même et rend 404 : le site la redemande, le film a pu commencer avant l'extraction.
+priv fn adresse_sous_titre(jeton: str, b: depot.Passage, p: video.Piste) -> Option<str> {
+    if !p.texte { return .None }
+    let extraits: Vec<i64> = std.json.decode<Vec<i64>>(b.sous_titres ?? "[]") ?? []
+    if (b.controle ?? 0) != 0 && !extraits.contains(p.index) { return .None }
+    .Some("/flux/$jeton/st-${p.index}.vtt")
+}
+
+/// De 1 à 5 chiffres.
+priv fn est_numero(s: str) -> bool {
+    if s.is_empty() || s.len() > 5 { return false }
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    true
+}
+
+pub fn est_jeton(s: str) -> bool {
+    if s.len() < 16 || s.len() > 128 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_') { return false }
+    }
+    true
+}
+
+/// Le nom entre `debut` et `fin`, si c'est un numéro.
+priv fn numero_entre(nom: str, debut: str, fin: str) -> bool {
+    nom.len() > debut.len() + fin.len() && nom.starts_with(debut) && nom.ends_with(fin)
+        && est_numero(nom[debut.len()..nom.len() - fin.len()].clone())
+}
+
+/// L'adresse que Caddy a reçue, découpée. `.None` : ce n'est pas une adresse de flux.
+pub fn lire_adresse_flux(adresse: str) -> Option<(str, str)> {
+    if adresse.len() > 512 { return .None }
+    let chemin = adresse.split("?").get_cloned(0) ?? ""
+    let morceaux = chemin.split("/")
+    if morceaux.len() != 4 || !morceaux[0].is_empty() || morceaux[1] != "flux" || !est_jeton(morceaux[2].clone()) { return .None }
+    .Some((morceaux[2].clone(), morceaux[3].clone()))
+}
+
+/// Le fichier que Caddy peut envoyer, relatif au cache. Peut attendre que ffmpeg l'ait écrit.
+pub fn fichier_du_flux(qui: Personne, adresse: str, l: Lieux, t: i64) -> str
+    needs { Carnet, video.Regie, std.sys.Fs, std.sys.Stdio } fails { Rejet }
+{
+    let .Some((jeton, nom)) = lire_adresse_flux(adresse) else { fail inconnu("Ce fichier n'existe pas.") }
+    if numero_entre(nom, "st-", ".vtt") {
+        let .Some(prep) = Carnet.seance(jeton, qui.id, t) else { fail inconnu("Séance perdue.") }
+        if !(std.sys.Fs.exists("${l.cache}/prep/$prep/$nom") ?? false) { fail inconnu("Ce sous-titre n'est pas prêt.") }
+        return "/prep/$prep/$nom"
+    }
+    // `i.mp4` : l'en-tête commun aux segments d'une copie.
+    if nom != "i.mp4" && !numero_entre(nom, "", ".mp4") && !numero_entre(nom, "", ".ts") { fail inconnu("Ce fichier n'existe pas.") }
+    let relatif = video.Regie.fichier(jeton, qui.id, nom) catch { e => fail rejet_du_flux(e) }
+    "/flux/$relatif"
+}
+
+pub fn rejet_du_flux(e: video.Refus) -> Rejet needs { std.sys.Stdio } {
+    match e {
+        .Perdue => inconnu("Séance perdue."),
+        .Complet => Rejet { statut: 503u16, code: "complet", detail: "Trop de conversions à la fois.", attendre_s: 5 },
+        .Invalide { .. } => inconnu("Ce fichier n'existe pas."),
+        .Illisible { detail } => {
+            std.sys.Stdio.eprintln("flux : $detail")
+            Rejet { statut: 502u16, code: "illisible", detail: "Ce programme ne se lit plus." }
+        },
+    }
+}

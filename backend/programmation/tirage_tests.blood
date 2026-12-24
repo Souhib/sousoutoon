@@ -1,0 +1,124 @@
+namespace programmation
+
+priv fn ids(n: u64) -> Vec<str> { ["t$i" for i in 0..n] }
+
+/// Tire et note `n` fois de suite.
+priv fn derouler(mut c: Cycle, catalogue: Vec<str>, n: u64, mut alea: std.rand.Rng) -> Vec<Choix> {
+    let sortis: Vec<Choix> = []
+    for _k in 0..n {
+        if c.tirer(catalogue, mut alea) is .Some(ch) {
+            c.noter(ch.id, ch.cycle)
+            sortis.push(ch.clone())
+        }
+    }
+    sortis
+}
+
+test "catalogue vide : rien à tirer, et pas de trap" {
+    let c = Cycle.default()
+    let alea = std.rand.seeded(1)
+    let rien: Vec<str> = []
+    assert c.tirer(rien, mut alea) is .None
+}
+
+test "un seul titre : il revient à chaque cycle" {
+    let c = Cycle.default()
+    let alea = std.rand.seeded(1)
+    let s = derouler(mut c, ids(1), 3, mut alea)
+    assert s.len() == 3 && s[2].cycle == 3 && s[2].id == "t0"
+}
+
+test "chaque cycle passe tous les titres une fois" {
+    verify.property(seed: 11, trials: 300) { mut t =>
+        let n = t.uint_span(1, 40)
+        let alea = std.rand.seeded(t.draw<u64>())
+        let c = Cycle.default()
+        let sortis = derouler(mut c, ids(n), n * 4, mut alea)
+        let ok = sortis.len() == n * 4
+        for k in 0..4u64 {
+            let vus: Set<str> = Set.new()
+            for i in 0..n {
+                let ch = sortis[k * n + i]
+                if ch.cycle != k + 1 || !vus.insert(ch.id.clone()) { ok = false }
+            }
+        }
+        ok
+    }
+}
+
+test "deux passages du même titre sont séparés d'au moins la moitié du catalogue" {
+    verify.property(seed: 12, trials: 300) { mut t =>
+        let n = t.uint_span(2, 40)
+        let alea = std.rand.seeded(t.draw<u64>())
+        let c = Cycle.default()
+        let sortis = derouler(mut c, ids(n), n * 5, mut alea)
+        let dernier: Map<str, u64> = Map.new()
+        let ok = true
+        for i in 0..sortis.len() {
+            if dernier.lookup(sortis[i].id) is .Some(j) {
+                if i - j <= n / 2 { ok = false }
+            }
+            dernier.insert(sortis[i].id.clone(), i)
+        }
+        ok
+    }
+}
+
+test "équité : chaque titre sort aussi souvent en premier, et les graines voisines diffèrent" {
+    let catalogue = ids(8)
+    let sorties: Map<str, u64> = Map.new()
+    for graine in 0..8000u64 {
+        let alea = std.rand.seeded(std.rand.splitmix_word(graine, 0))
+        let c = Cycle.default()
+        let .Some(ch) = c.tirer(catalogue, mut alea) else { assert false; return }
+        sorties.update_or_insert(ch.id.clone(), { => 1u64 }, { mut n => n += 1 })
+    }
+    // 1000 attendus, écart-type 30 : cinq écarts-types de marge.
+    for id in catalogue {
+        let n = sorties.get(id)?
+        assert n > 850 && n < 1150
+    }
+}
+
+test "un titre ajouté passe dans le cycle en cours, un titre retiré n'y passe plus" {
+    let alea = std.rand.seeded(5)
+    let c = Cycle.default()
+    let debut = derouler(mut c, ids(10), 6, mut alea)
+    assert debut.len() == 6 && c.numero == 1
+    // t0..t9 moins un titre pas encore passé, plus un nouveau.
+    let retire = ""
+    for id in ids(10) { if !c.vus.contains(id) { retire = id.clone() } }
+    let apres: Vec<str> = [id.clone() for id in ids(10) if id != retire]
+    apres.push("nouveau")
+    let suite = derouler(mut c, apres, 4, mut alea)
+    let noms: Vec<str> = [x.id.clone() for x in suite]
+    assert noms.contains("nouveau") && !noms.contains(retire)
+    assert suite.all({ x => x.cycle == 1 })
+    let .Some(suivant) = c.tirer(apres, mut alea) else { assert false; return }
+    assert suivant.cycle == 2
+}
+
+test "un titre qui disparaît puis revient ne repasse pas dans le même cycle" {
+    let alea = std.rand.seeded(5)
+    let c = Cycle.default()
+    let premier = derouler(mut c, ids(10), 1, mut alea)[0].id.clone()
+    let sans: Vec<str> = [id.clone() for id in ids(10) if id != premier]
+    let _ = derouler(mut c, sans, 3, mut alea)
+    for x in derouler(mut c, ids(10), 6, mut alea) { assert x.id != premier && x.cycle == 1 }
+}
+
+test "équité : les 24 ordres de 4 titres sortent aussi souvent" {
+    let quatre: Vec<Titre> = [Titre { id: "$i", diffusables: [Diffusable { id: "e$i", duree_ms: 3_600_000 }] } for i in 0..4u64]
+    let c = Catalogue.nouveau(quatre)
+    let ordres: Map<str, u64> = Map.new()
+    let rien: Vec<Programme> = []
+    for graine in 0..12_000u64 {
+        let p = planifier(rien, c, graine, .{ horizon_ms: 0, minimum: 3 }, HORLOGE_MIN_MS)?
+        let ordre = ""
+        for a in p.ajouts { ordre.push(a.titre) }
+        ordres.update_or_insert(ordre, { => 1u64 }, { mut n => n += 1 })
+    }
+    // 500 attendus, écart-type 22.
+    assert ordres.len() == 24
+    for n in ordres.values() { assert n > 385 && n < 615 }
+}

@@ -1,0 +1,20 @@
+# Généré par deploy/install-release.sh. Ne pas modifier sur le serveur.
+[Unit]
+Description=sousoutoon+ : sentinelle
+After=network-online.target sousoutoon.service
+# Si le NAS était éteint au démarrage, rien d'autre ne réessaierait : chaque
+# passage redemande le montage. Déjà monté, systemd n'y touche pas.
+Wants=mnt-nas\x2dantenne.mount
+
+[Service]
+Type=oneshot
+User=@USER@
+Environment=SOUSOUTOON_PORT=@PORT@ SOUSOUTOON_DOMAINE=@DOMAIN@
+ExecStart=/usr/bin/python3 -I @ROOT@/current/deploy/sentinelle.py @ROOT@
+TimeoutStartSec=2min
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

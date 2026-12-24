@@ -1,0 +1,105 @@
+/// Les formes de docs/api.md, mot pour mot. Un `Option` vide s'écrit `null`.
+namespace antenne
+
+@derive(std.Json, Eq, Show)
+pub struct Images { pub fond: Option<str>, pub affiche: Option<str>, pub logo: Option<str> }
+
+@derive(std.Json, Eq, Show)
+pub struct Passage {
+    pub seq: i64,
+    pub chaine: str,
+    pub debut_ms: i64,
+    pub fin_ms: i64,
+    pub titre: str,
+    pub titre_original: Option<str>,
+    pub sous_titre: Option<str>,
+    pub saison: Option<i64>,
+    pub episode: Option<i64>,
+    pub annee: Option<i64>,
+    pub genres: Vec<str>,
+    pub resume: Option<str>,
+    pub resume_langue: Option<str>,
+    pub images: Images,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Fixe { pub url: str, pub prise_ms: i64, pub couleur: Vec<u8> }
+
+@derive(std.Json, Eq, Show)
+pub struct Chaine {
+    pub id: str,
+    pub nom: str,
+    pub passages: Vec<Passage>,
+    pub spectateurs: u64,
+    pub fixe: Option<Fixe>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Antenne { pub maintenant_ms: i64, pub version: u64, pub chaines: Vec<Chaine> }
+
+@derive(std.Json, Eq, Show)
+pub struct Programmes { pub passages: Vec<Passage> }
+
+@derive(std.Json, Eq, Show)
+pub struct Reglages { pub langue: str, pub sous_titres: str, pub voyage: bool }
+
+pub fn Reglages.defaut() -> Reglages { Reglages { langue: "vf", sous_titres: "auto", voyage: true } }
+
+pub fn Reglages.valides(r: Reglages) -> bool {
+    (r.langue == "vf" || r.langue == "vo") && (r.sous_titres == "auto" || r.sous_titres == "toujours" || r.sous_titres == "jamais")
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Moi { pub id: str, pub prenom: str, pub nom: str, pub admin: bool, pub reglages: Reglages }
+
+@derive(std.Json, Eq, Show)
+pub struct Piste { pub index: i64, pub langue: Option<str>, pub nom: str }
+
+@derive(std.Json, Eq, Show)
+pub struct SousTitre {
+    pub index: i64,
+    pub langue: Option<str>,
+    pub nom: str,
+    pub genre: str,
+    pub force: bool,
+    pub url: Option<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DemandeSeance {
+    pub chaine: str,
+    pub seq: Option<i64>,
+    pub position_ms: Option<i64>,
+    pub codecs: Option<Vec<str>>,
+    pub qualite: Option<str>,
+    pub audio: Option<i64>,
+    pub incruste: Option<i64>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Seance {
+    pub jeton: str,
+    pub liste: str,
+    pub mode: str,
+    pub passage: Passage,
+    pub position_ms: i64,
+    pub duree_ms: i64,
+    pub audio: Option<i64>,
+    pub audios: Vec<Piste>,
+    pub sous_titres: Vec<SousTitre>,
+    pub sous_titre_defaut: Option<i64>,
+    pub incruste: Option<i64>,
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Vie { pub position_ms: i64, pub en_pause: bool }
+
+@derive(std.Json, Eq, Show)
+pub struct EvenementFixe { pub chaine: str, pub fixe: Fixe }
+
+@derive(std.Json, Eq, Show)
+pub struct EvenementSpectateurs { pub chaine: str, pub spectateurs: u64 }
+
+/// Une erreur, telle que le site la lit. `code` est stable, `detail` se lit.
+@derive(std.Json, Eq, Show)
+pub struct Probleme { pub status: u16, pub code: str, pub detail: str }

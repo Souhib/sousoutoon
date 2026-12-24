@@ -1,0 +1,56 @@
+.tissu {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+.tissu[data-forme="l1"] {
+  --t: url("../decor/drap-l1.webp");
+}
+.tissu[data-forme="l2"] {
+  --t: url("../decor/drap-l2.webp");
+}
+.tissu[data-forme="p1"] {
+  --t: url("../decor/drap-p1.webp");
+}
+.tissu[data-forme="p2"] {
+  --t: url("../decor/drap-p2.webp");
+}
+.tissu-toile {
+  position: absolute;
+  inset: 0;
+  filter: drop-shadow(0 10px 9px #0009);
+  transition: translate 0.25s var(--sortie);
+}
+.tissu-coupe {
+  position: absolute;
+  inset: 0;
+  -webkit-mask: var(--t) 0 0 / 100% 100%;
+  mask: var(--t) 0 0 / 100% 100%;
+  background: #efe3cb;
+}
+.tissu-coupe img {
+  position: absolute;
+  left: 2.5%;
+  top: 3.5%;
+  width: 95%;
+  height: 93%;
+  object-fit: cover;
+  object-position: 50% 30%;
+}
+/* Les plis du tissu, par-dessus l'image. */
+.tissu-coupe::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--t) 0 0 / 100% 100%;
+  mix-blend-mode: multiply;
+}
+.tissu-pince {
+  position: absolute;
+  top: 0;
+  left: calc(var(--a) * 100%);
+  width: var(--pince, 13px);
+  height: calc(var(--pince, 13px) * 3.85);
+  margin: calc(var(--pince, 13px) * -2.3) 0 0 calc(var(--pince, 13px) / -2);
+  background: url("../decor/pince.webp") center / contain no-repeat;
+}

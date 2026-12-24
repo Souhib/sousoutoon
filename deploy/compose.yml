@@ -1,0 +1,34 @@
+# PostgreSQL de sousoutoon+, sur la boucle locale seulement.
+name: sousoutoon
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: sousoutoon-postgres
+    # Un foyer et ses invités : peu de mémoire, et pas de JIT (il coûte plus
+    # qu'il ne rapporte sur de petites requêtes).
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=30", "-c", "jit=off"]
+    environment:
+      POSTGRES_USER: sousoutoon
+      POSTGRES_DB: sousoutoon
+      POSTGRES_PASSWORD_FILE: /run/secrets/mdp
+      POSTGRES_INITDB_ARGS: "--data-checksums --locale=C.UTF-8 --encoding=UTF8"
+    secrets: [mdp]
+    ports:
+      - "127.0.0.1:${SOUSOUTOON_PORT_BD:-15433}:5432"
+    volumes:
+      - donnees:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sousoutoon -d sousoutoon"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 512m
+    cpu_shares: 512
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+    restart: unless-stopped
+secrets:
+  mdp:
+    file: ${SOUSOUTOON_CONFIG:?dossier de configuration}/postgres.mdp
+volumes:
+  donnees:

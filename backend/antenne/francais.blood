@@ -1,0 +1,136 @@
+/// Le français des titres et des résumés : le reconnaître, et bien l'écrire.
+namespace antenne
+
+/// Des mots courants d'une seule des deux langues. « on », « a », « son » ou « pour » existent dans
+/// les deux : ils n'y sont pas.
+priv const MOTS_FR: str = " le la les un une des du et est dans que qui sur avec sa ses au aux par pas ce cette il elle ils elles leur leurs mais où se ne plus deux après être père mère fille homme femme vie "
+priv const MOTS_EN: str = " the and of to is his her with for that by their who from he she as it they when into has have an after where are be him two its this but will must life "
+
+/// Les langues voisines partagent « la », « que » ou « un » avec le français : leurs mots à elles.
+priv const MOTS_AUTRES: str = " el los las del una por para con como su sus y es no il gli che di della per non uma os um na das dos und der die das ein eine ist mit "
+
+/// Les mots en minuscules. L'apostrophe coupe : « l'homme » donne « l » et « homme ».
+priv fn mots(texte: str) -> Vec<str> {
+    let tous: Vec<str> = []
+    let mot = ""
+    for c in texte.chars() {
+        if std.text.is_alphabetic(c) { std.text.push_char(mut mot, std.text.lower_char(c)); continue }
+        if !mot.is_empty() { tous.push(std.mem.take(mut mot)) }
+    }
+    if !mot.is_empty() { tous.push(mot) }
+    tous
+}
+
+/// La langue d'un texte, « fr » ou « en ». `.None` s'il est vide ou dans une autre langue.
+pub fn langue_du_texte(texte: str) -> Option<str> {
+    let fr: u64 = 0
+    let en: u64 = 0
+    let autres: u64 = 0
+    let tous = mots(texte)
+    for m in tous {
+        if MOTS_FR.contains(" $m ") { fr += 1 }
+        if MOTS_EN.contains(" $m ") { en += 1 }
+        if MOTS_AUTRES.contains(" $m ") { autres += 1 }
+    }
+    if autres > fr && autres > en { return .None }
+    // Un seul mot reconnu ne prouve rien dans un texte long : « la » est aussi espagnol et italien.
+    let assez: u64 = if tous.len() < 12 { 1 } else { 2 + tous.len() / 20 }
+    if fr > en && fr >= assez { .Some("fr") } else { if en > fr && en >= assez { .Some("en") } else { .None } }
+}
+
+priv const INSECABLE: str = "\u{a0}"
+
+/// Un titre à la française : « Nosferatu : Minuit ». Le tiret qui sépare devient un
+/// deux-points, sauf si le titre en a déjà un : « Fantômas : Paris – Minuit ».
+pub fn soigner_titre(titre: str) -> str {
+    let t = titre.trim().replace("'", "’").replace("...", "…").replace(INSECABLE, " ").replace(" : ", ": ")
+    while t.contains("  ") { t = t.replace("  ", " ") }
+    t = t.replace(" — ", " – ").replace(" - ", " – ")
+    if !t.contains(": ") && (try std.text.split_once(t, " – ")) is .Ok(p) { t = "${p.before}: ${p.after}" }
+    t.replace(": ", "$INSECABLE: ").replace(" ?", "$INSECABLE?").replace(" !", "$INSECABLE!")
+}
+
+/// Un titre qui se lit ici : « 1902 » et « Fantômas » oui, « चाँद की यात्रा » non.
+pub fn se_lit(titre: str) -> bool {
+    let lettres = false
+    for c in titre.chars() {
+        if !std.text.is_alphabetic(c) { continue }
+        // Le latin et tous ses accents s'arrêtent là.
+        if c < 0x250 { return true }
+        lettres = true
+    }
+    !lettres
+}
+
+/// Vrai si les deux titres sont les mêmes à la casse et à la ponctuation près.
+pub fn meme_titre(a: str, b: str) -> bool { std.text.join(mots(a), " ") == std.text.join(mots(b), " ") && chiffres(a) == chiffres(b) }
+
+priv fn chiffres(s: str) -> str {
+    let c = ""
+    for i in 0..s.len() { if std.text.is_ascii_digit(s.byte(i)) { c.push_u64((s.byte(i) - '0').to_u64()) } }
+    c
+}
+
+priv struct Genre { en: str, fr: str }
+
+/// TMDB parle anglais ou français selon le film, et groupe parfois deux genres.
+priv const GENRES: [Genre; 31] = [
+    Genre { en: "Drama", fr: "Drame" },
+    Genre { en: "Adventure", fr: "Aventure" },
+    Genre { en: "Comedy", fr: "Comédie" },
+    Genre { en: "Science Fiction", fr: "Science-fiction" },
+    Genre { en: "Sci-Fi", fr: "Science-fiction" },
+    Genre { en: "Sci-Fi & Fantasy", fr: "Science-fiction|Fantastique" },
+    Genre { en: "Science-Fiction", fr: "Science-fiction" },
+    Genre { en: "Science-Fiction & Fantastique", fr: "Science-fiction|Fantastique" },
+    Genre { en: "Action & Adventure", fr: "Action|Aventure" },
+    Genre { en: "Fantasy", fr: "Fantastique" },
+    Genre { en: "Horror", fr: "Horreur" },
+    Genre { en: "Family", fr: "Familial" },
+    Genre { en: "Mystery", fr: "Mystère" },
+    Genre { en: "History", fr: "Histoire" },
+    Genre { en: "War", fr: "Guerre" },
+    Genre { en: "War & Politics", fr: "Guerre|Politique" },
+    Genre { en: "Politics", fr: "Politique" },
+    Genre { en: "Music", fr: "Musique" },
+    Genre { en: "Musical", fr: "Comédie musicale" },
+    Genre { en: "Kids", fr: "Jeunesse" },
+    Genre { en: "Children", fr: "Jeunesse" },
+    Genre { en: "Documentary", fr: "Documentaire" },
+    Genre { en: "Biography", fr: "Biographie" },
+    Genre { en: "TV Movie", fr: "Téléfilm" },
+    Genre { en: "Soap", fr: "Feuilleton" },
+    Genre { en: "Food", fr: "Cuisine" },
+    Genre { en: "Reality", fr: "Télé-réalité" },
+    Genre { en: "Talk", fr: "Débat" },
+    Genre { en: "Talk Show", fr: "Débat" },
+    Genre { en: "Suspense", fr: "Thriller" },
+    Genre { en: "Anime", fr: "Animation" },
+]
+
+/// Au plus trois genres, en français, sans doublon.
+pub fn genres_francais(genres: [str]) -> Vec<str> {
+    let r: Vec<str> = []
+    for g in genres {
+        let traduit = g.clone()
+        for l in GENRES { if l.en == g { traduit = l.fr.clone() } }
+        for un in traduit.split("|") { if r.len() < 3 && !un.is_empty() && !r.contains(un) { r.push(un.clone()) } }
+    }
+    r
+}
+
+/// Coupe un résumé trop long à la fin d'une phrase, sinon d'un mot. Un message d'antenne en porte
+/// soixante, et la file d'un abonné est bornée.
+pub fn raccourcir(texte: str, max: u64) -> str {
+    let t = texte.trim()
+    if t.len() <= max { return t }
+    let coupe: view str = t[0..t.floor_char_boundary(max)]
+    let phrase: u64 = 0
+    let mot: u64 = 0
+    for i in 0..coupe.len() {
+        if coupe.byte(i) != ' ' { continue }
+        mot = i
+        if i > 0 && coupe.byte(i - 1) == '.' { phrase = i }
+    }
+    if phrase > max / 2 { t[0..phrase].clone() } else { "${t[0..mot]}…" }
+}

@@ -1,0 +1,126 @@
+/* Derrière la toile : on le voit par la fenêtre, sous les têtes et le montant. */
+.ecran {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  contain: strict;
+  pointer-events: none;
+  background: #000;
+}
+.ecran > :is(video, canvas),
+.ecran-fixe {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1600px;
+  height: 900px;
+  transform-origin: 0 0;
+}
+.ecran > :is(video, canvas) {
+  object-fit: contain;
+}
+/* La nouvelle vidéo paraît devant la dernière image de l'ancienne : jamais de noir. */
+.ecran > video {
+  z-index: 3;
+  animation: video-parait 0.18s;
+}
+.ecran > canvas {
+  z-index: 2;
+}
+@keyframes video-parait {
+  from {
+    opacity: 0;
+  }
+}
+/* L'image fixe ne s'en va qu'une fois couverte. */
+.ecran-fixe {
+  z-index: 1;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 0.18s 0.18s,
+    visibility 0s 0.36s;
+}
+.ecran-fixe.la {
+  opacity: 1;
+  visibility: visible;
+  transition: none;
+}
+.ecran-fixe img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.ecran-fixe .fond {
+  object-fit: cover;
+}
+.ecran-devant {
+  position: absolute;
+  z-index: 4;
+  left: var(--film-x);
+  top: var(--film-y);
+  width: var(--film-l);
+  height: var(--film-h);
+  container-type: size;
+}
+
+/* La mire peinte : l'emblème de la chaîne à la place d'une roue qui tourne. */
+.mire {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: end center;
+  overflow: hidden;
+  animation: mire-entre 0.35s var(--sortie);
+}
+.mire img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.mire p {
+  position: relative;
+  /* À mi-chemin entre l'emblème et la frise. */
+  margin-bottom: 8%;
+  padding: 0.42em 0.9em 0.24em;
+  background: #17110e;
+  color: #fff1d0;
+  font-size: max(18px, 3.4cqw);
+  border-radius: 3px;
+}
+/* Une image est déjà là, arrêtée : un médaillon suffit, le film reste visible. */
+.vivante .mire:not(.pleine) {
+  inset: auto;
+  left: 50%;
+  top: 50%;
+  width: max(180px, 24cqw);
+  aspect-ratio: 16 / 10;
+  translate: -50% -50%;
+  border-radius: 4px;
+  box-shadow: 0 10px 34px #000a;
+}
+.vivante .mire:not(.pleine) img {
+  object-fit: cover;
+}
+.vivante .mire:not(.pleine) p {
+  margin-bottom: 9%;
+  font-size: max(16px, 1.5cqw);
+}
+/* Commandes ouvertes, il se tient entre les stores et le titre. */
+.avec-commandes .vivante .mire:not(.pleine) {
+  top: calc((var(--haut-commandes, 60vh) + var(--stores, 0px)) / 2);
+}
+/* Commandes ouvertes, le mot passerait sous la corde : l'emblème suffit. */
+@media (min-aspect-ratio: 4/5) {
+  .avec-commandes .ecran-devant:not(.vivante) .mire p {
+    visibility: hidden;
+  }
+}
+@keyframes mire-entre {
+  from {
+    opacity: 0;
+    scale: 1.03;
+  }
+}

@@ -1,0 +1,78 @@
+namespace jellyfin
+
+priv fn ep(id: str, serie: str, saison: i64, numero: i64) -> str {
+    "{\"Id\":\"$id\",\"Name\":\"n\",\"Path\":\"/$id.mkv\",\"SeriesId\":\"$serie\",\"ParentIndexNumber\":$saison,\"IndexNumber\":$numero,\"RunTimeTicks\":12000000000}"
+}
+
+priv fn date(id: str, saison: i64, numero: i64, premiere: str) -> str {
+    ep(id, "A", saison, numero).replace("\"Name\"", "\"PremiereDate\":\"$premiere\",\"Name\"")
+}
+
+/// L'épisode retenu pour l'unique série de la page, vide si elle ne passe pas.
+priv fn retenu(elements: Vec<str>) -> str fails { std.json.Bad } {
+    let t = premiers_episodes(page(elements)?)
+    if t.is_empty() { "" } else { t[0].diffusables[0].id.clone() }
+}
+
+priv fn page(elements: Vec<str>) -> Vec<Element> fails { std.json.Bad } {
+    let corps = std.text.join(elements, ",")
+    Page.lire("{\"Items\":[$corps],\"TotalRecordCount\":${elements.len()}}")?.items.clone()
+}
+
+test "séries : seul le S1E1, un seul par titre, et rien pour un titre qui n'en a pas" {
+    let e = page([ep("z", "A", 1, 1), ep("b", "A", 1, 1), ep("c", "A", 1, 2), ep("d", "A", 2, 1), ep("e", "B", 1, 2)])?
+    let t = premiers_episodes(e)
+    assert t.len() == 1 && t[0].id == "A" && t[0].diffusables.len() == 1 && t[0].diffusables[0].id == "b"
+}
+
+priv const JOUR: str = "2020-01-03T00:00:00.0000000Z"
+
+test "séries : sans S1E1, le premier hors-série s'il est sorti avant toute la saison 1" {
+    // Trois épisodes spéciaux, puis une saison dont le début manque, dans le désordre où Jellyfin peut les donner.
+    let serie: Vec<str> = [
+        date("e3", 0, 3, "2020-01-24T00:00:00.0000000Z"), date("e1", 0, 1, JOUR), date("e2", 0, 2, "2020-01-10T00:00:00.0000000Z"),
+        date("s2", 1, 2, "2020-03-12T23:00:00.0000000Z"), date("s6", 1, 6, "2020-04-09T22:00:00.0000000Z"),
+    ]
+    assert retenu(serie)? == "e1"
+    // Le vrai premier épisode arrive : c'est lui, même avec un hors-série plus ancien.
+    serie.push(date("s1", 1, 1, "2020-03-05T23:00:00.0000000Z"))
+    assert retenu(serie)? == "s1"
+    // Une série dont on n'a que l'épisode 4.
+    assert retenu([date("s4", 1, 4, JOUR)])? == ""
+}
+
+test "séries : un hors-série qui ne prouve pas qu'il ouvre l'histoire ne la remplace pas" {
+    let saison = date("s2", 1, 2, "2020-03-12T23:00:00.0000000Z")
+    // Un making-of, sorti après un seul des épisodes connus.
+    assert retenu([date("e1", 0, 1, "2020-03-15T00:00:00.0000000Z"), saison.clone(), date("s3", 1, 3, "2020-03-19T23:00:00.0000000Z")])? == ""
+    // Le même jour, écrit de deux façons.
+    assert retenu([date("e1", 0, 1, "2020-03-12T23:00:00.0000000Z"), date("s2", 1, 2, "2020-03-13T00:00:00.0000000Z")])? == ""
+    // Sans date, ou avec celle du fichier : d'un côté comme de l'autre, on ne sait pas.
+    assert retenu([ep("e1", "A", 0, 1), saison.clone()])? == ""
+    assert retenu([date("e1", 0, 1, "2015-02-03T04:05:06.0000000Z"), saison.clone()])? == ""
+    // Peu importe dans quel ordre Jellyfin les donne.
+    assert retenu([date("e1", 0, 1, JOUR), saison.clone(), ep("s3", "A", 1, 3)])? == ""
+    assert retenu([date("e1", 0, 1, JOUR), ep("s3", "A", 1, 3), saison.clone()])? == ""
+    assert retenu([date("e1", 0, 1, JOUR), saison.clone(), date("s3", 1, 3, "2020-04-01T10:11:12.0000000Z")])? == ""
+    // Pas de saison 1 à quoi le comparer, ou pas le premier des hors-séries.
+    assert retenu([date("e1", 0, 1, JOUR), date("t1", 2, 1, "2021-01-01T00:00:00.0000000Z")])? == ""
+    assert retenu([date("e2", 0, 2, JOUR), saison])? == ""
+}
+
+test "séries : un épisode annoncé mais sans fichier ne tient pas la place d'un vrai" {
+    let annonce = date("a1", 1, 1, "2020-03-05T23:00:00.0000000Z").replace("\"Path\":\"/a1.mkv\",", "")
+    assert retenu([annonce.clone(), date("s1", 1, 1, "2020-03-05T23:00:00.0000000Z")])? == "s1"
+    assert retenu([annonce.clone(), date("e1", 0, 1, JOUR)])? == "e1"
+    assert retenu([annonce, date("e1", 0, 1, "2020-05-01T00:00:00.0000000Z")])? == ""
+}
+
+test "dessins animés : tout sauf la saison 0" {
+    let e = page([ep("a", "A", 0, 1), ep("b", "A", 1, 1), ep("c", "A", 2, 7)])?
+    let t = tous_les_episodes(e)
+    assert t.len() == 1 && t[0].diffusables.len() == 2
+}
+
+test "films : un titre par élément, sans durée écarté" {
+    let t = unitaires(page([ep("a", "", 1, 1), r#"{"Id":"b","Name":"sans durée"}"#])?)
+    assert t.len() == 1 && t[0].id == "a" && t[0].diffusables[0].duree_ms == 1_200_000
+}

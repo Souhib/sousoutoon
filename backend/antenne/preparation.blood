@@ -1,0 +1,327 @@
+/// Préparer les programmes à venir, un geste à la fois : lire les pistes, copier les images, trouver
+/// le français, contrôler le fichier. Rien n'est indispensable : un programme mal préparé passe quand même.
+namespace antenne
+
+/// Après un échec, on laisse passer un accroc : un NAS qui vient de tomber ne doit pas faire passer un bon
+/// fichier pour mauvais.
+priv const REPIT_MS: i64 = 90_000
+priv const ESSAIS_MAX: u64 = 2
+/// Quand la panne semble venir d'ailleurs, plus rien n'est écarté pendant ce temps.
+priv const SURSIS_MS: i64 = 900_000
+/// Au-delà, ce ne sont plus de mauvais fichiers mais une panne qui les accuse tous.
+priv const REFUS_PAR_HEURE: i64 = 5
+/// Un dixième d'une chaîne, et trois fichiers au moins.
+priv const PART_ECARTEE: i64 = 10
+priv const ECARTES_MIN: i64 = 3
+/// Un fichier absent : son dossier est peut-être renommé, ou Jellyfin pas encore au courant.
+priv const ABSENT_MS: i64 = 3_600_000
+priv const OUBLI_ECHECS_MS: i64 = 21_600_000
+/// On contrôle les programmes des trois prochaines heures.
+priv const CONTROLE_AVANT_MS: i64 = 10_800_000
+
+/// Combien de fois chaque geste a raté, et quand réessayer. `treve_ms` : d'ici là, plus aucun refus.
+pub struct Echecs { priv vus: Map<str, (u64, i64)>, priv treve_ms: i64 }
+
+pub fn Echecs.aucun() -> Echecs { Echecs { vus: Map.new(), treve_ms: 0 } }
+
+pub fn Echecs.permet(e: Echecs, cle: str, t: i64) -> bool {
+    let .Some((n, quand)) = e.vus.lookup(cle) else { return true }
+    n < ESSAIS_MAX && t >= quand
+}
+
+pub fn Echecs.oublier(mut e: Echecs, cle: str) { let _ = e.vus.remove(cle) }
+
+/// Six heures après, tout peut avoir changé : on redonne sa chance à chacun.
+pub fn Echecs.oublier_les_vieux(mut e: Echecs, t: i64) { e.vus.retain { _, v => t < v.1 + OUBLI_ECHECS_MS } }
+
+/// Rend le nombre d'échecs, celui-ci compris.
+pub fn Echecs.noter(mut e: Echecs, cle: str, t: i64) -> u64 {
+    let n = if e.vus.lookup(cle) is .Some((deja, _)) { deja + 1 } else { 1 }
+    let _ = e.vus.insert(cle.clone(), (n, t + REPIT_MS))
+    n
+}
+
+/// On n'en conclut rien pour l'instant : un seul échec de plus, dans un quart d'heure, reposera la question.
+priv fn Echecs.surseoir(mut e: Echecs, cle: str, t: i64) { let _ = e.vus.insert(cle.clone(), (ESSAIS_MAX - 1, t + SURSIS_MS)) }
+
+pub enum Geste {
+    Pistes { p: EnGrille },
+    Image { p: EnGrille, image: Attendue },
+    Francais { p: EnGrille },
+}
+
+/// La première image attendue qui n'est pas encore là.
+priv fn image_manquante(p: EnGrille, sel: str, e: Echecs, t: i64) -> Option<Attendue> {
+    let a = attendues(sel, vues_de(p.brut))
+    let i = p.vu.images
+    if a.fond is .Some(x) && i.fond is .None && e.permet("image:${x.fichier}", t) { return .Some(x.clone()) }
+    if a.affiche is .Some(x) && i.affiche is .None && e.permet("image:${x.fichier}", t) { return .Some(x.clone()) }
+    if a.logo is .Some(x) && i.logo is .None && e.permet("image:${x.fichier}", t) { return .Some(x.clone()) }
+    .None
+}
+
+/// Refusé, il quitte la grille au prochain tour.
+priv fn pistes_manquent(p: EnGrille, e: Echecs, t: i64) -> bool {
+    p.brut.source is .None && p.brut.controle != .Some(2) && e.permet("pistes:${p.brut.item}", t)
+}
+
+/// Les programmes des cinq chaînes, du plus proche au plus lointain.
+pub fn a_venir() -> Vec<EnGrille> needs { Etat } {
+    let tous: Vec<EnGrille> = []
+    for d in definitions() { for p in Etat.passages(d.id) { tous.push(p.clone()) } }
+    tous.sort_by { a, b => a.vu.debut_ms.cmp(b.vu.debut_ms) }
+    tous
+}
+
+/// Le geste le plus utile : d'abord tout pour ce qui passe maintenant, puis les pistes et les titres
+/// de tous, qui se voient et sont vite faits, puis les images.
+pub fn prochain_geste(tous: [EnGrille], sel: str, e: Echecs, t: i64) -> Option<Geste> {
+    for etape in 0..3 {
+        for p in tous {
+            if p.vu.fin_ms <= t || (etape == 0 && p.vu.debut_ms > t) { continue }
+            if pistes_manquent(p, e, t) { return .Some(Geste.Pistes { p: p.clone() }) }
+            if francais_manque(p.brut) && e.permet("francais:${p.brut.titre}", t) { return .Some(Geste.Francais { p: p.clone() }) }
+            if etape == 1 { continue }
+            if image_manquante(p, sel, e, t) is .Some(image) { return .Some(Geste.Image { p: p.clone(), image: image.clone() }) }
+        }
+    }
+    .None
+}
+
+/// Pourquoi ce fichier n'y est peut-être pour rien. `.None` : on ne trouve rien d'autre à accuser que lui.
+priv fn panne_d_a_cote(p: EnGrille, l: Lieux) -> Option<str>
+    needs { Atelier, sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error }
+{
+    if dossier_du_nas(p.brut.chemin ?? "", l) is .Some(d) && !(std.sys.Fs.exists(d) ?? false) { return .Some("$d a disparu") }
+    // Un fichier qu'on a déjà su lire se lit-il encore ? Dans sa chaîne si possible : un autre dossier du NAS
+    // peut aller très bien.
+    let temoins = depot.temoins(p.vu.chaine, p.brut.item)?
+    if temoins.is_empty() { return .Some("aucun fichier ne se lit") }
+    let voisins = temoins.any { x => x.chaine == p.vu.chaine }
+    let lu = false
+    for x in temoins {
+        if lu || (voisins && x.chaine != p.vu.chaine) { continue }
+        if chemin_du_nas(x.chemin, l) is .Some(c) { lu = (try Atelier.examiner(x.item, c)).is_ok() }
+    }
+    if !lu { return .Some("des fichiers qui se lisaient ne se lisent plus") }
+    let recents = depot.refus_depuis(depot.maintenant_ms() - programmation.HEURE_MS)?
+    if recents >= REFUS_PAR_HEURE { return .Some("$recents fichiers déjà écartés en une heure") }
+    let (ecartes, tous) = depot.part_ecartee(p.vu.chaine)?
+    if ecartes >= std.num.max(tous / PART_ECARTEE, ECARTES_MIN) { return .Some("$ecartes fichiers déjà écartés sur $tous") }
+    .None
+}
+
+/// Un autre fichier a pris la place de celui qu'on lisait : ce qu'on vient d'apprendre, sous-titres compris, ne vaut pas pour lui.
+priv fn oublier_le_verdict(p: EnGrille, l: Lieux) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.remove_tree("${l.cache}/prep/${p.prep}") ?? ()
+    dire("verdict oublié : ${p.vu.chaine}, « ${p.vu.titre} », ce fichier n'est plus celui qu'on a lu")
+}
+
+/// Retire un fichier de l'antenne, et la grille se refait sans lui. Faux si la panne semble venir d'ailleurs, ou si le
+/// fichier vient d'être remplacé : il reste, on y reviendra. `cle` : le geste qui a échoué.
+priv fn refuser_fichier(p: EnGrille, detail: str, cle: str, l: Lieux, mut e: Echecs) -> bool
+    needs { Etat, Carnet, Atelier, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error }
+{
+    let t = depot.maintenant_ms()
+    if t < e.treve_ms {
+        e.surseoir(cle, t)
+        return false
+    }
+    if panne_d_a_cote(p, l)? is .Some(raison) {
+        e.treve_ms = t + SURSIS_MS
+        e.surseoir(cle, t)
+        let message = "« ${p.vu.titre} » (${p.vu.chaine}) ne se lit pas, mais la panne semble ailleurs : $raison. En attendant, aucun fichier n'est écarté."
+        if Carnet.constater("refus_suspendus", message, t + 2 * SURSIS_MS) { dire("alerte : $message ($detail)") }
+        return false
+    }
+    // S'il revient, il repart de zéro.
+    e.oublier(cle)
+    let absent = chemin_du_nas(p.brut.chemin ?? "", l) is .Some(chemin) && !(std.sys.Fs.exists(chemin) ?? true)
+    let ecrit = if absent { depot.mettre_de_cote(p.brut.item, p.brut.source, "fichier absent", t, t + ABSENT_MS)? } else {
+        depot.refuser(p.brut.item, p.brut.source, detail, t)?
+    }
+    if !ecrit {
+        oublier_le_verdict(p, l)
+        return false
+    }
+    dire("fichier écarté : ${p.vu.chaine}, « ${p.vu.titre} », ${if absent { "absent" } else { detail }}")
+    Etat.demander_grille()
+    true
+}
+
+priv fn lire_les_pistes(p: EnGrille, l: Lieux, mut e: Echecs)
+    needs { Etat, Carnet, Atelier, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error }
+{
+    let cle = "pistes:${p.brut.item}"
+    let .Some(chemin) = chemin_du_nas(p.brut.chemin ?? "", l) else {
+        let _ = refuser_fichier(p, "hors des dossiers connus", cle, l, mut e)?
+        return
+    }
+    let s = lire_le_fichier(p.brut.item, chemin) catch {
+        r => {
+            // Sans NAS, le fichier n'y est pour rien : l'essai ne compte pas, on y revient plus tard.
+            if !Atelier.monte(l) { return }
+            if e.noter(cle, depot.maintenant_ms()) >= ESSAIS_MAX { let _ = refuser_fichier(p, dire_refus(r), cle, l, mut e)? }
+            return
+        },
+    }
+    depot.poser_source(p.brut.item, std.json.encode(s))?
+}
+
+priv fn copier(a: Acces, p: EnGrille, image: Attendue, l: Lieux, mut e: Echecs)
+    needs { Atelier, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+{
+    copier_image(a, image, l) catch {
+        r => {
+            if e.noter("image:${image.fichier}", depot.maintenant_ms()) < ESSAIS_MAX { return }
+            dire("image abandonnée : ${p.vu.chaine}, « ${p.vu.titre} » (${image.genre}), $r")
+        },
+    }
+}
+
+priv fn chercher_le_francais(a: Acces, p: EnGrille, mut e: Echecs)
+    needs { http.Client, sql.Db, std.sys.Clock, std.sys.Stdio } fails { sql.Error }
+{
+    let demande = ATraduire {
+        serie: p.brut.nom_titre is .Some(_), item: p.brut.titre.clone(), nom: (p.brut.titre_nom ?? "").clone(),
+        annee: p.brut.titre_annee, tmdb: (p.brut.tmdb ?? "").clone(),
+    }
+    let t = depot.maintenant_ms()
+    let trouve = a.chercher_francais(demande) catch {
+        r => {
+            if e.noter("francais:${p.brut.titre}", t) >= ESSAIS_MAX { dire("titre français abandonné : « ${p.vu.titre} », $r") }
+            return
+        },
+    }
+    let nom: Option<str> = if trouve is .Some(x) { x.name.clone() } else { .None }
+    // TMDB rend l'anglais quand il n'a pas de résumé français : on a déjà mieux.
+    let resume: Option<str> = if trouve is .Some(x) && langue_du_texte(x.overview ?? "") == .Some("fr") { x.overview.clone() } else { .None }
+    depot.noter_francais(p.brut.titre, nom, resume, t)?
+}
+
+priv fn faire(g: Geste, a: Acces, l: Lieux, mut e: Echecs) -> str
+    needs { Etat, Carnet, Atelier, http.Client, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error }
+{
+    match g {
+        .Pistes { p } => {
+            lire_les_pistes(p, l, mut e)?
+            p.vu.chaine.clone()
+        },
+        .Image { p, image } => {
+            copier(a, p, image, l, mut e)
+            p.vu.chaine.clone()
+        },
+        .Francais { p } => {
+            chercher_le_francais(a, p, mut e)?
+            p.vu.chaine.clone()
+        },
+    }
+}
+
+/// Fait un geste et montre le résultat. Rend le temps à attendre avant le suivant.
+pub fn preparer(a: Acces, sel: str, l: Lieux, mut e: Echecs) -> i64
+    needs { Etat, Carnet, Atelier, http.Client, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+{
+    let .Some(g) = prochain_geste(a_venir(), sel, e, depot.maintenant_ms()) else { return 5_000 }
+    try {
+        rafraichir(faire(g, a, l, mut e)?, sel, l)?
+        50
+    } catch {
+        erreur => {
+            base_en_panne(erreur)
+            5_000
+        },
+    }
+}
+
+/// Autant de lectures ratées, ou commencées et jamais finies, et le fichier est écarté.
+priv const ACCUSE: i64 = 2
+
+/// Le prochain fichier à lire en entier : le plus proche de l'antenne, dont on connaît les pistes.
+pub fn prochain_controle(tous: [EnGrille], cache: str, e: Echecs, t: i64) -> Option<EnGrille> needs { std.sys.Fs } {
+    let rangs: Map<str, u64> = Map.new()
+    for p in tous {
+        if p.vu.fin_ms <= t { continue }
+        let rang = (rangs.lookup(p.vu.chaine) ?? 0) + 1
+        let _ = rangs.insert(p.vu.chaine.clone(), rang)
+        // Toujours celui en cours et le suivant, même s'il ne commence que dans quatre heures.
+        if p.brut.source is .None || (rang > 2 && p.vu.debut_ms > t + CONTROLE_AVANT_MS) { continue }
+        // Refusé : il quitte la grille au prochain tour.
+        if p.brut.controle == .Some(2) || !e.permet("controle:${p.brut.item}", t) { continue }
+        // Deux contrôles inachevés ne prouvent rien : cela ne vaut pas de couper ce qui passe.
+        if (p.brut.essais ?? 0) >= ACCUSE && tous.any({ x => x.brut.item == p.brut.item && x.vu.debut_ms <= t && t < x.vu.fin_ms }) { continue }
+        if p.brut.controle != .Some(1) { return .Some(p.clone()) }
+        // Contrôlé il y a longtemps, ses sous-titres ont pu être effacés depuis : il faut les refaire.
+        if (p.brut.sous_titres ?? "[]") != "[]" && !(std.sys.Fs.exists("$cache/prep/${p.prep}") ?? true) { return .Some(p.clone()) }
+    }
+    .None
+}
+
+/// Lit un fichier de bout en bout et range ses sous-titres. Rend le temps à attendre ensuite.
+pub fn controler(sel: str, l: Lieux, mut e: Echecs) -> i64
+    needs { Etat, Carnet, Atelier, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+{
+    let .Some(p) = prochain_controle(a_venir(), l.cache, e, depot.maintenant_ms()) else { return 5_000 }
+    try {
+        juger(p, l, mut e)?
+        rafraichir(p.vu.chaine, sel, l)?
+        50
+    } catch {
+        erreur => {
+            base_en_panne(erreur)
+            5_000
+        },
+    }
+}
+
+priv fn juger(p: EnGrille, l: Lieux, mut e: Echecs)
+    needs { Etat, Carnet, Atelier, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { sql.Error }
+{
+    let item = p.brut.item
+    let cle = "controle:$item"
+    let deja = p.brut.essais ?? 0
+    // Deux essais commencés et jamais finis : c'est peut-être lui qui nous fait tomber.
+    if deja >= ACCUSE {
+        let _ = refuser_fichier(p, "deux contrôles n'ont pas abouti", cle, l, mut e)?
+        return
+    }
+    let lue: Option<video.Source> = try std.json.decode<video.Source>(p.brut.source ?? "")
+    // Écrite par une autre version : à relire.
+    let .Some(s) = lue else { return depot.oublier_source(item)? }
+
+    depot.compter_essai(item)?
+    let c = Atelier.controler(s, "${l.cache}/prep/${p.prep}") catch {
+        r => {
+            // On n'en sait pas plus sur le fichier : NAS muet, arrêt de l'application, partie de jeu qui commence.
+            // Il reste à l'antenne, sauf s'il a disparu alors que le NAS répond.
+            depot.annuler_essai(item)?
+            if std.tasks.scope_cancelled() || Carnet.partie() || !Atelier.monte(l) { return }
+            if e.noter(cle, depot.maintenant_ms()) < ESSAIS_MAX { return }
+            dire("contrôle abandonné : ${p.vu.chaine}, « ${p.vu.titre} », ${r.detail}")
+            if !(std.sys.Fs.exists(s.chemin) ?? true) { let _ = refuser_fichier(p, "fichier absent", cle, l, mut e)? }
+            return
+        },
+    }
+    // Un NAS tombé en route donne aussi un mauvais verdict. On laisse passer le temps que sa chute se
+    // voie, puis il en faut un second pour sortir le fichier.
+    if !c.lisible && (!dormir(REPIT_MS) || !Atelier.monte(l)) { return depot.annuler_essai(item)? }
+    conclure(p, c, l, mut e)?
+}
+
+/// Écrit le verdict d'un contrôle. Si le fichier a été remplacé pendant sa lecture, il n'est pour personne.
+priv fn conclure(p: EnGrille, c: video.Controle, l: Lieux, mut e: Echecs)
+    needs { Etat, Carnet, Atelier, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error }
+{
+    let item = p.brut.item
+    if c.lisible {
+        // Le contrôle a mesuré où finit chaque son.
+        let bilan = depot.Bilan { source: std.json.encode(c.source), detail: c.detail.clone(), sous_titres: std.json.encode(c.sous_titres) }
+        if !depot.noter_bon(item, p.brut.source ?? "", bilan)? {
+            depot.annuler_essai(item)?
+            oublier_le_verdict(p, l)
+        }
+        return
+    }
+    dire("contrôle raté : ${p.vu.chaine}, « ${p.vu.titre} », ${c.detail}")
+    if (p.brut.essais ?? 0) + 1 >= ACCUSE && !refuser_fichier(p, c.detail, "controle:$item", l, mut e)? { depot.annuler_essai(item)? }
+}

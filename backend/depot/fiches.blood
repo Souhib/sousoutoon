@@ -1,0 +1,351 @@
+/// Ce qu'on sait de chaque titre et de chaque fichier. Gardé en base pour deux raisons : la chaîne
+/// continue si Jellyfin ne répond plus, et un programme passé garde son nom après la suppression
+/// de son fichier.
+namespace depot
+
+/// Un fichier qui peut passer : épisode, film ou spectacle.
+@derive(Eq, Show)
+pub struct Fiche {
+    pub id: str,
+    /// La série, ou l'élément lui-même pour un film.
+    pub titre: str,
+    pub nom: str,
+    pub nom_titre: Option<str>,
+    pub resume: Option<str>,
+    pub annee: Option<i64>,
+    pub saison: Option<i64>,
+    pub episode: Option<i64>,
+    pub duree_ms: i64,
+    /// Le chemin tel que Jellyfin le donne.
+    pub chemin: str,
+    /// Où prendre ses images, en JSON.
+    pub images: str,
+    /// Écarté d'avance, avec la raison (une image disque, par exemple).
+    pub refus: Option<str>,
+}
+
+/// Une série, un film ou un spectacle : ce que partagent tous ses épisodes.
+@derive(Eq, Show)
+pub struct FicheTitre {
+    pub id: str,
+    pub nom: str,
+    pub nom_original: Option<str>,
+    pub resume: Option<str>,
+    pub annee: Option<i64>,
+    /// Tableau JSON.
+    pub genres: str,
+    pub tmdb: Option<str>,
+}
+
+/// La base va bien, c'est cette ligne qu'elle refuse : `element` la nomme.
+@derive(Eq, Show)
+pub struct Refusee { pub element: str }
+
+/// L'erreur vient-elle de ce qu'on a voulu écrire, et non de l'état de la base ?
+priv fn vient_de_la_ligne(e: sql.Error) -> bool {
+    match e {
+        .Constraint { .. } | .UniqueViolation { .. } | .ForeignKeyViolation { .. } | .Decode { .. } => true,
+        _ => false,
+    }
+}
+
+/// Remplace le catalogue d'une chaîne. Les absents sont marqués, pas effacés. La chaîne doit exister
+/// (voir `graine`). N'appeler qu'avec un catalogue lu EN ENTIER : une page manquante ferait croire à
+/// des suppressions. Une seule ligne refusée, et rien ne change.
+pub fn enregistrer(chaine: str, titres: [FicheTitre], fiches: [Fiche]) needs { sql.Db } fails { sql.Error, Refusee } {
+    let element = ""
+    ecrire_catalogue(chaine, titres, fiches, mut element) catch {
+        e => {
+            if !element.is_empty() && vient_de_la_ligne(e) { fail Refusee { element } }
+            fail e
+        },
+    }
+}
+
+/// `element` : le nom de la ligne en cours d'écriture.
+priv fn ecrire_catalogue(chaine: str, titres: [FicheTitre], fiches: [Fiche], mut element: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        tx.exec(sql"UPDATE titres SET present = 0 WHERE chaine = $chaine")?
+        for t in titres {
+            element = t.nom.clone()
+            // La traduction trouvée vaut pour un film précis : elle tombe si son numéro TMDB change.
+            tx.exec(sql"""
+                INSERT INTO titres(id, chaine, nom, nom_original, resume, annee, genres, tmdb, present)
+                VALUES(${t.id}, $chaine, ${t.nom}, ${t.nom_original}, ${t.resume}, ${t.annee}, ${t.genres}, ${t.tmdb}, 1)
+                ON CONFLICT(id) DO UPDATE SET
+                    chaine = excluded.chaine, nom = excluded.nom, nom_original = excluded.nom_original, resume = excluded.resume,
+                    annee = excluded.annee, genres = excluded.genres, tmdb = excluded.tmdb, present = 1,
+                    nom_fr = CASE WHEN titres.tmdb = excluded.tmdb THEN titres.nom_fr ELSE NULL END,
+                    resume_fr = CASE WHEN titres.tmdb = excluded.tmdb THEN titres.resume_fr ELSE NULL END,
+                    fr_ms = CASE WHEN titres.tmdb = excluded.tmdb THEN titres.fr_ms ELSE NULL END
+            """)?
+        }
+        element = ""
+        tx.exec(sql"UPDATE fiches SET present = 0 WHERE chaine = $chaine")?
+        for f in fiches {
+            element = f.nom.clone()
+            let controle: i64 = if f.refus is .Some(_) { 2 } else { 0 }
+            // Un autre chemin ou une autre durée : le fichier a été remplacé, tout est à relire.
+            tx.exec(sql"""
+                INSERT INTO fiches(id, chaine, titre, nom, nom_titre, resume, annee, saison, episode, duree_ms, chemin, images, controle, controle_detail, present)
+                VALUES(${f.id}, $chaine, ${f.titre}, ${f.nom}, ${f.nom_titre}, ${f.resume}, ${f.annee}, ${f.saison}, ${f.episode}, ${f.duree_ms}, ${f.chemin}, ${f.images}, $controle, ${f.refus}, 1)
+                ON CONFLICT(id) DO UPDATE SET
+                    chaine = excluded.chaine, titre = excluded.titre, nom = excluded.nom, nom_titre = excluded.nom_titre,
+                    resume = excluded.resume, annee = excluded.annee, saison = excluded.saison, episode = excluded.episode,
+                    duree_ms = excluded.duree_ms, chemin = excluded.chemin, images = excluded.images, present = 1,
+                    source = CASE WHEN fiches.chemin = excluded.chemin AND fiches.duree_ms = excluded.duree_ms THEN fiches.source ELSE NULL END,
+                    empreinte = CASE WHEN fiches.chemin = excluded.chemin AND fiches.duree_ms = excluded.duree_ms THEN fiches.empreinte ELSE NULL END,
+                    sous_titres = CASE WHEN fiches.chemin = excluded.chemin AND fiches.duree_ms = excluded.duree_ms THEN fiches.sous_titres ELSE NULL END,
+                    essais = CASE WHEN fiches.chemin = excluded.chemin AND fiches.duree_ms = excluded.duree_ms THEN fiches.essais ELSE 0 END,
+                    controle = CASE WHEN excluded.controle = 0 AND fiches.chemin = excluded.chemin AND fiches.duree_ms = excluded.duree_ms THEN fiches.controle ELSE excluded.controle END,
+                    controle_detail = CASE WHEN excluded.controle = 0 AND fiches.chemin = excluded.chemin AND fiches.duree_ms = excluded.duree_ms THEN fiches.controle_detail ELSE excluded.controle_detail END,
+                    refus = CASE WHEN fiches.chemin = excluded.chemin AND fiches.duree_ms = excluded.duree_ms THEN fiches.refus ELSE 0 END,
+                    refus_ms = CASE WHEN fiches.chemin = excluded.chemin AND fiches.duree_ms = excluded.duree_ms THEN fiches.refus_ms ELSE NULL END,
+                    revoir_ms = CASE WHEN fiches.chemin = excluded.chemin AND fiches.duree_ms = excluded.duree_ms THEN fiches.revoir_ms ELSE NULL END
+            """)?
+        }
+    }?
+}
+
+@derive(sql.Row)
+priv struct LigneCatalogue { titre: str, id: str, duree_ms: i64 }
+
+/// Le catalogue d'une chaîne d'après la base, pour tirer la grille et démarrer sans Jellyfin. Un
+/// fichier refusé n'y est pas ; un fichier pas encore contrôlé, si.
+pub fn lire_catalogue(chaine: str) -> programmation.Catalogue needs { sql.Db } fails { sql.Error } {
+    let par_titre: Map<str, Vec<programmation.Diffusable>> = Map.new()
+    for l in sql"SELECT titre, id, duree_ms FROM fiches WHERE chaine = $chaine AND present = 1 AND controle <> 2".query_as<LigneCatalogue>()? {
+        par_titre.push_entry(l.titre.clone(), programmation.Diffusable { id: l.id.clone(), duree_ms: l.duree_ms })
+    }
+    let titres: Vec<programmation.Titre> = []
+    par_titre.for_each { id, diffusables => titres.push(programmation.Titre { id: id.clone(), diffusables: diffusables.clone() }) }
+    programmation.Catalogue.nouveau(titres)
+}
+
+/// Range les pistes lues dans un fichier, en JSON.
+pub fn poser_source(item: str, source: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE fiches SET source = $source WHERE id = $item".exec()?
+}
+
+pub fn oublier_source(item: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE fiches SET source = NULL WHERE id = $item".exec()?
+}
+
+/// À écrire avant de lire un fichier : voir la migration 3.
+pub fn compter_essai(item: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE fiches SET essais = essais + 1 WHERE id = $item".exec()?
+}
+
+/// L'essai n'a rien dit du fichier : arrêt de l'application, NAS absent. Il ne compte pas.
+pub fn annuler_essai(item: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE fiches SET essais = essais - 1 WHERE id = $item AND essais > 0".exec()?
+}
+
+/// Ce qu'on a trouvé dans un fichier qui se lit. `source` : ses pistes, où la fin de chaque son est mesurée ;
+/// `sous_titres` : tableau JSON des index extraits.
+pub struct Bilan { pub source: str, pub detail: str, pub sous_titres: str }
+
+/// Le fichier se lit : les essais et les refus passés sont soldés. `lu` : les pistes du fichier qu'on a jugé. Un contrôle
+/// dure des minutes : si elles ont changé en base, un autre a pris sa place, rien ne s'écrit et c'est faux.
+pub fn noter_bon(item: str, lu: str, b: Bilan) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"""
+        UPDATE fiches SET controle = 1, essais = 0, source = ${b.source}, controle_detail = ${b.detail}, sous_titres = ${b.sous_titres},
+            refus = 0, refus_ms = NULL, revoir_ms = NULL
+        WHERE id = $item AND source = $lu
+    """.exec()? > 0
+}
+
+/// Un disque réparé, un fichier refait sous le même nom : rien ne nous le dirait, alors on y revient.
+/// Un jour après le premier refus, puis deux, quatre… au plus trente.
+pub fn sursis_ms(refus: i64) -> i64 {
+    let jours: i64 = 1
+    for _i in 1..std.num.clamp(refus, 1, 6) { jours *= 2 }
+    std.num.min(jours, 30) * 24 * programmation.HEURE_MS
+}
+
+/// Écarte un fichier de l'antenne, et date le jour où il aura une nouvelle chance. `lu` : ses pistes, `.None` si on n'a
+/// jamais pu les lire. Comme pour `noter_bon`, faux si un autre fichier a pris sa place entre-temps.
+pub fn refuser(item: str, lu: Option<str>, detail: str, t: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let n = (sql"SELECT refus FROM fiches WHERE id = $item".scalar_opt<i64>()? ?? 0) + 1
+    ecarter(item, lu, detail, n, t, t + sursis_ms(n))?
+}
+
+/// Écarte un fichier absent, sans le compter comme mauvais : il est parti, ou pas encore revenu.
+pub fn mettre_de_cote(item: str, lu: Option<str>, detail: str, t: i64, jusqu_a_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let n = sql"SELECT refus FROM fiches WHERE id = $item".scalar_opt<i64>()? ?? 0
+    ecarter(item, lu, detail, n, t, jusqu_a_ms)?
+}
+
+priv fn ecarter(item: str, lu: Option<str>, detail: str, refus: i64, t: i64, revoir_ms: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let pistes = lu ?? ""
+    sql"""
+        UPDATE fiches SET controle = 2, essais = 0, controle_detail = $detail, sous_titres = '[]',
+            refus = $refus, refus_ms = $t, revoir_ms = $revoir_ms
+        WHERE id = $item AND COALESCE(source, '') = $pistes
+    """.exec()? > 0
+}
+
+/// Rend au catalogue les fichiers écartés dont l'heure est venue, à relire en entier. Rend leur nombre.
+pub fn rouvrir(t: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"""
+        UPDATE fiches SET controle = 0, essais = 0, controle_detail = NULL, source = NULL, sous_titres = NULL, revoir_ms = NULL
+        WHERE controle = 2 AND revoir_ms <= $t
+    """.exec()?
+}
+
+/// Un fichier qu'on a déjà lu, ou écarté après l'avoir essayé.
+@derive(sql.Row, Eq, Show)
+pub struct Suivi { pub item: str, pub chaine: str, pub nom: str, pub chemin: str, pub empreinte: Option<str> }
+
+/// Ceux dont il faut surveiller le remplacement : les fichiers de la grille à partir de `t`, et tous les écartés. Une image
+/// disque n'en est pas : remplacée, elle change de nom.
+pub fn a_suivre(t: i64) -> Vec<Suivi> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT f.id AS item, f.chaine, COALESCE(f.nom_titre, f.nom) AS nom, f.chemin, f.empreinte FROM fiches AS f
+        WHERE f.present = 1 AND f.chemin IS NOT NULL AND (
+            (f.controle = 2 AND f.refus_ms IS NOT NULL)
+            OR (f.controle <> 2 AND f.source IS NOT NULL AND f.id IN (SELECT p.item FROM programmes AS p WHERE p.fin_ms > $t))
+        ) ORDER BY f.id
+    """.query_as<Suivi>()?
+}
+
+/// À écrire avant de lire les pistes : si le fichier change pendant la lecture, on le verra au tour suivant.
+pub fn poser_empreinte(item: str, empreinte: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE fiches SET empreinte = $empreinte WHERE id = $item".exec()?
+}
+
+/// Un autre fichier a pris sa place sous le même nom : tout est à relire, et l'ancien refus ne le concerne pas.
+pub fn renouveler(item: str, empreinte: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        UPDATE fiches SET empreinte = $empreinte, source = NULL, sous_titres = NULL, controle = 0, controle_detail = NULL,
+            essais = 0, refus = 0, refus_ms = NULL, revoir_ms = NULL
+        WHERE id = $item
+    """.exec()?
+}
+
+/// Combien de fichiers ont été écartés depuis `t`, toutes chaînes confondues.
+pub fn refus_depuis(t: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM fiches WHERE controle = 2 AND refus_ms > $t".scalar<i64>()?
+}
+
+/// Combien de fichiers d'une chaîne sont écartés, et combien elle en a. Les images disque ne comptent
+/// pas : elles ne disent rien d'une panne.
+pub fn part_ecartee(chaine: str) -> (i64, i64) needs { sql.Db } fails { sql.Error } {
+    let ecartes = sql"SELECT count(*) FROM fiches WHERE chaine = $chaine AND present = 1 AND controle = 2 AND refus_ms IS NOT NULL".scalar<i64>()?
+    (ecartes, nombre_de_fichiers(chaine)?)
+}
+
+/// Un fichier dont on a déjà su lire les pistes. S'il ne se lit plus, la panne n'est pas dans le fichier.
+@derive(sql.Row, Eq, Show)
+pub struct Temoin { pub item: str, pub chaine: str, pub chemin: str }
+
+/// Trois témoins au plus, d'abord dans la chaîne de `item`. Pris à la suite de `item`, pour ne pas
+/// interroger toujours les mêmes : l'un d'eux a pu disparaître.
+pub fn temoins(chaine: str, item: str) -> Vec<Temoin> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT id AS item, chaine, chemin FROM fiches
+        WHERE present = 1 AND controle <> 2 AND source IS NOT NULL AND chemin IS NOT NULL AND id <> $item
+        ORDER BY CASE WHEN chaine = $chaine THEN 0 ELSE 1 END, CASE WHEN id > $item THEN 0 ELSE 1 END, id LIMIT 3
+    """.query_as<Temoin>()?
+}
+
+/// Garde le résultat d'une recherche en français, même vide : on ne la refait pas.
+pub fn noter_francais(titre: str, nom: Option<str>, resume: Option<str>, t: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE titres SET nom_fr = $nom, resume_fr = $resume, fr_ms = $t WHERE id = $titre".exec()?
+}
+
+/// Un programme avec tout ce qu'on sait de son fichier et de son titre. `nom` est `.None` si la fiche
+/// n'a jamais été enregistrée.
+@derive(sql.Row, Eq, Show)
+pub struct Passage {
+    pub seq: i64,
+    pub debut_ms: i64,
+    pub fin_ms: i64,
+    pub item: str,
+    pub titre: str,
+    pub nom: Option<str>,
+    pub nom_titre: Option<str>,
+    pub resume: Option<str>,
+    pub annee: Option<i64>,
+    pub saison: Option<i64>,
+    pub episode: Option<i64>,
+    pub chemin: Option<str>,
+    pub images: Option<str>,
+    pub source: Option<str>,
+    pub controle: Option<i64>,
+    pub essais: Option<i64>,
+    pub sous_titres: Option<str>,
+    pub titre_nom: Option<str>,
+    pub titre_original: Option<str>,
+    pub titre_resume: Option<str>,
+    pub titre_annee: Option<i64>,
+    pub titre_genres: Option<str>,
+    pub tmdb: Option<str>,
+    pub nom_fr: Option<str>,
+    pub resume_fr: Option<str>,
+    pub fr_ms: Option<i64>,
+}
+
+/// La forme compte : écrite d'un bloc (borne en sous-requête, puis jointure, `ORDER BY` et `LIMIT`),
+/// le SQLite de Blood 0.0.19 lit tout le journal, 21 ms au bout d'un an au lieu de 0,1.
+priv fn joindre(programmes: sql.Query) -> sql.Query {
+    sql"""
+        SELECT p.seq, p.debut_ms, p.fin_ms, p.item, p.titre, f.nom, f.nom_titre, f.resume, f.annee, f.saison, f.episode,
+            f.chemin, f.images, f.source, f.controle, f.essais, f.sous_titres,
+            t.nom AS titre_nom, t.nom_original AS titre_original, t.resume AS titre_resume, t.annee AS titre_annee,
+            t.genres AS titre_genres, t.tmdb, t.nom_fr, t.resume_fr, t.fr_ms
+        FROM ($programmes) AS p LEFT JOIN fiches AS f ON f.id = p.item LEFT JOIN titres AS t ON t.id = p.titre
+        ORDER BY p.seq
+    """
+}
+
+/// Ce qui passe à l'instant `t`, puis les suivants, `n` programmes en tout. Vide si rien ne passe.
+pub fn autour(chaine: str, t: i64, n: i64) -> Vec<Passage> needs { sql.Db } fails { sql.Error } {
+    let .Some(seq) = sql"SELECT seq FROM programmes WHERE chaine = $chaine AND debut_ms <= $t ORDER BY debut_ms DESC LIMIT 1".scalar_opt<i64>()? else { return [] }
+    let p = depuis(chaine, seq, n)?
+    // La grille a pu changer entre les deux lectures.
+    if p.is_empty() || p[0].debut_ms > t || p[0].fin_ms <= t { [] } else { p }
+}
+
+/// `n` programmes à partir du rang `seq`, passés compris.
+pub fn depuis(chaine: str, seq: i64, n: i64) -> Vec<Passage> needs { sql.Db } fails { sql.Error } {
+    joindre(sql"SELECT seq, debut_ms, fin_ms, item, titre FROM programmes WHERE chaine = $chaine AND seq >= $seq ORDER BY seq LIMIT $n").query_as<Passage>()?
+}
+
+/// Combien de titres une chaîne compte aujourd'hui.
+pub fn nombre_de_titres(chaine: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM titres WHERE chaine = $chaine AND present = 1".scalar<i64>()?
+}
+
+/// Combien de fichiers elle peut diffuser, écartés compris.
+pub fn nombre_de_fichiers(chaine: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM fiches WHERE chaine = $chaine AND present = 1".scalar<i64>()?
+}
+
+@derive(sql.Row)
+priv struct LigneItem { item: str }
+
+/// Les fichiers diffusés depuis `t`, ou qui le seront.
+pub fn items_depuis(t: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    [l.item.clone() for l in sql"SELECT DISTINCT item FROM programmes WHERE fin_ms > $t".query_as<LigneItem>()?]
+}
+
+/// Un fichier que la chaîne ne diffusera pas, et pourquoi.
+@derive(sql.Row, std.Json, Eq, Show)
+pub struct Ecarte { pub chaine: str, pub nom: str, pub detail: str }
+
+pub fn refuses() -> Vec<Ecarte> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT f.chaine, COALESCE(f.nom_titre, f.nom) AS nom, COALESCE(f.controle_detail, '') AS detail
+        FROM fiches AS f WHERE f.present = 1 AND f.controle = 2 ORDER BY f.chaine, f.nom
+    """.query_as<Ecarte>()?
+}
+
+/// Les séries qui n'ont aucun épisode à diffuser.
+pub fn sans_episode() -> Vec<Ecarte> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT t.chaine, t.nom, 'aucun épisode 1' AS detail FROM titres AS t
+        WHERE t.present = 1 AND NOT EXISTS (SELECT 1 FROM fiches AS f WHERE f.titre = t.id AND f.present = 1)
+        ORDER BY t.chaine, t.nom
+    """.query_as<Ecarte>()?
+}

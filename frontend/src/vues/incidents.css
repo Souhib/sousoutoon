@@ -1,0 +1,265 @@
+/* --- panne, trop de monde : un écriteau au bas de la fenêtre, sous l'emblème de la mire --- */
+.incident {
+  position: absolute;
+  left: calc(var(--film-x) + var(--film-l) / 2);
+  top: calc(var(--film-y) + var(--film-h) * 0.93);
+  translate: -50% -100%;
+  width: max-content;
+  max-width: min(calc(var(--film-l) - 24px), 34em);
+  padding: 1.5em 2em 1.2em;
+  background: #17110e;
+  color: var(--chaux);
+  text-align: center;
+  font-size: var(--corps);
+  border-radius: 4px;
+}
+.incident h2 {
+  font-size: 2.3em;
+}
+.incident p {
+  margin-top: 0.3em;
+  font-size: max(16px, 1.2em);
+  text-wrap: balance;
+}
+.regarder .incident .rang {
+  justify-content: center;
+  flex-wrap: wrap;
+  margin: 0.9em 0 0;
+}
+/* Au téléphone debout, le volet est libre : il s'y écrit, et la fenêtre reste entière. */
+.debout .incident {
+  position: static;
+  margin: auto 0;
+  max-width: 100%;
+  padding: 0;
+  background: none;
+  text-align: left;
+  translate: none;
+}
+.debout.regarder .incident .rang {
+  justify-content: flex-start;
+}
+.debout .incident h2 {
+  font-size: 24px;
+}
+
+/* --- la fin d'un programme regardé en différé : deux draps, deux choix --- */
+.fin {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: #0a0c10d9;
+  font-size: var(--corps);
+  animation: fin-entre 0.5s;
+}
+@keyframes fin-entre {
+  from {
+    opacity: 0;
+  }
+}
+.fin h2 {
+  font-size: 2.8em;
+  text-align: center;
+  text-wrap: balance;
+  padding: 0 0.6em;
+}
+.fin-corde {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 5em;
+  width: 100%;
+  margin-top: 3.4em;
+}
+.fin-corde > svg {
+  position: absolute;
+  left: 0;
+  top: -0.9em;
+  width: 100%;
+  height: 2.4em;
+  fill: none;
+  stroke: #e9dabb;
+}
+.fin-corde path {
+  stroke-width: 0.36em;
+  vector-effect: non-scaling-stroke;
+}
+.choix {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  width: 21em;
+  text-align: center;
+}
+.choix:focus {
+  outline: none;
+}
+.choix-drap {
+  position: relative;
+  height: 12.5em;
+  margin-top: 0.75em;
+  --pince: 0.85em;
+}
+.choix-drap .ampoule {
+  position: absolute;
+  right: -2.6em;
+  top: -0.9em;
+  width: 3.4em;
+  height: 5em;
+  overflow: visible;
+}
+.choix-dit {
+  display: grid;
+  gap: 0.2em;
+  margin-top: 1em;
+  padding: 0.6em 1em 0.45em;
+  font-size: max(16px, 1.15em);
+  line-height: 1.2;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 2px var(--chaux);
+  text-wrap: balance;
+}
+.choix-dit b {
+  font-size: 1.35em;
+}
+.choix.au-direct .choix-dit {
+  background: var(--ampoule);
+  color: var(--encre);
+  box-shadow: none;
+}
+@media (hover: hover) {
+  .choix:hover .tissu-toile {
+    translate: 0 5px;
+  }
+}
+.choix:focus-visible .choix-dit {
+  outline: 3px solid var(--chaux);
+  outline-offset: 4px;
+}
+.debout .fin {
+  top: calc(var(--film-y) + var(--film-h));
+  background: var(--volet);
+}
+.debout .fin h2 {
+  font-size: 26px;
+}
+.debout .fin-corde {
+  gap: 10px;
+  padding: 0 10px;
+}
+.debout .choix {
+  width: auto;
+  flex: 1 1 0;
+}
+.debout .choix-drap {
+  height: min(26vw, 150px);
+}
+.debout .choix-dit {
+  width: 100%;
+  padding-inline: 0.5em;
+}
+.debout .choix-dit b {
+  font-size: 20px;
+}
+.couche .fin h2 {
+  font-size: 24px;
+}
+.couche .fin-corde {
+  margin-top: 26px;
+  gap: 40px;
+}
+.couche .choix {
+  width: 300px;
+}
+.couche .choix-drap {
+  height: 118px;
+}
+
+/* --- mots brefs --- */
+.annonces {
+  position: fixed;
+  z-index: 7;
+  left: var(--film-x, 0);
+  width: var(--film-l, 100%);
+  top: calc(var(--film-y, 0px) + var(--annonces, 24px));
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  font-size: var(--corps);
+  pointer-events: none;
+}
+.annonces [role="status"] {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+.annonces .geste {
+  pointer-events: auto;
+}
+.annonce {
+  padding: 0.5em 1em 0.4em;
+  background: #17110ee8;
+  color: var(--chaux);
+  font-size: max(17px, 1.3em);
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  text-wrap: balance;
+  border-radius: 3px;
+  animation: annonce-entre 0.3s var(--sortie);
+}
+@keyframes annonce-entre {
+  from {
+    opacity: 0;
+    translate: 0 -8px;
+  }
+}
+.annonce.connexion {
+  font-size: max(16px, 1.1em);
+}
+.activer-son {
+  background: var(--chaux);
+  color: var(--encre);
+  font-size: max(17px, 1.25em);
+}
+@media (hover: hover) {
+  .activer-son:hover {
+    background: #fff;
+  }
+}
+.activer-son:focus-visible {
+  outline: 3px solid var(--encre);
+  box-shadow: 0 0 0 6px var(--chaux);
+}
+
+/* --- hors du tailnet --- */
+.interdit {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 14px;
+  padding: 24px;
+  background: var(--nuit);
+  text-align: center;
+}
+.interdit img {
+  width: min(420px, 78vw, 68vh);
+  border-radius: 4px;
+}
+.interdit h1 {
+  margin-top: 12px;
+  font-size: clamp(27px, 3.4vw, 46px);
+  text-wrap: balance;
+}
+.interdit p {
+  font-size: 19px;
+  color: var(--chaux-2);
+}

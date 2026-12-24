@@ -1,0 +1,90 @@
+namespace video
+
+test "la fin lue se mesure sans -copyts, qui fausse -progress ; les répliques retrouvent leur horloge" {
+    let s = source_essai(image_essai("h264", 8))
+    s.pistes.push(Piste { index: 3, genre: "sous_titre", codec: "ass", texte: true })
+    for rendre_ms in [0i64, 0 - 21, 600] {
+        let a = commande_controle(s, rendre_ms, "/d")
+        assert !a.contains("-copyts")
+        assert a.contains("${rendre_ms}ms")
+        // Sous un autre nom que le sien : le site ne doit pas en recevoir une moitié.
+        assert a.contains("/d/st-3.part") && !a.contains("/d/st-3.vtt")
+        // L'image et le son se lisent ; le sous-titre en images et l'externe n'ont rien à faire là.
+        assert a.contains("0:0") && a.contains("0:1") && a.contains("0:3")
+        assert !a.contains("0:2") && !a.contains("0:1000")
+    }
+}
+
+test "le dernier instant lu, dans le rapport de ffmpeg" {
+    assert progres_ms("") == 0
+    assert progres_ms("frame=1\nout_time_us=N/A\nprogress=continue\n") == 0
+    assert progres_ms("out_time_us=2000000\nprogress=continue\nout_time_us=5250000\nout_time_ms=1\nprogress=end\n") == 5250
+}
+
+test "seules les vraies erreurs de lecture comptent" {
+    assert erreurs_de("") == 0
+    assert erreurs_de("[framecrc @ 0x1] pts (42) < dts (123) in stream 0\n    Last message repeated 7 times\n") == 0
+    assert erreurs_de("[NULL @ 0x1] missing picture in access unit\n[matroska,webm @ 0x2] Element exceeds\n\n") == 2
+}
+
+test "la fin de chaque son se mesure au passage" {
+    let s = source_essai(image_essai("h264", 8))
+    s.pistes.push(Piste { index: 4, genre: "audio", codec: "truehd" })
+    let a = std.text.join(commande_controle(s, 0, "/d"), " ")
+    assert a.contains("-map 0:1 -c copy -f segment") && a.contains("-segment_list /d/fin-1 ")
+    assert a.contains("-map 0:4 -c copy -bsf:a noise=drop=mod(n\\,2) -f segment") && a.contains("-segment_list /d/fin-4 ")
+    assert fin_mesuree("pipe:1,0.000000,3600.128000\n") == 3_600_128
+    for t in ["", "pipe:1", "a,b,c", "x,0,-1"] { assert fin_mesuree(t) == 0 }
+}
+
+test "un ffmpeg tué du dehors ou un disque plein n'accusent pas le fichier" {
+    assert cause_etrangere(.Code(228)) == .Some("disque plein")
+    for s in [9i32, 15, 0] { assert cause_etrangere(.Tue(s)) is .Some(_) }
+    for f in [Fin.Code(0), Fin.Code(1), Fin.Tue(11), Fin.Tue(6), Fin.Vit] { assert cause_etrangere(f) is .None }
+}
+
+test "un sous-titre ne prend son nom qu'une fois entier" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.write_text("/d/st-3.part", "WEBVTT\n\n00:01.000 --> 00:02.000\nBonjour\n")?
+        std.sys.write_text("/d/st-4.part", "WEBVTT\n\n")?
+        assert finir_vtt("/d", 3) && !finir_vtt("/d", 4)
+        assert [f.name.clone() for f in std.sys.Fs.list("/d")?] == ["st-3.vtt"]
+    }
+}
+
+test "un disque muet n'accuse pas le fichier" {
+    assert disque_en_panne("[matroska @ 0x1] Read error\n/nas/x.mkv: Input/output error\n")
+    assert !disque_en_panne("[NULL @ 0x1] missing picture in access unit\n")
+}
+
+test "le verdict : lisible, coupé, abîmé, bloqué" {
+    let heure: i64 = 3_600_000
+    assert juger(.Code(0), heure, heure, 0) == (true, "")
+    // Le son finit parfois avant l'image : 2 % de marge.
+    assert juger(.Code(0), heure - 70_000, heure, 0).0
+    assert !juger(.Code(0), heure - 80_000, heure, 0).0
+    assert juger(.Code(0), 21_000, 30_000, 0).0
+    assert !juger(.Code(0), 19_000, 30_000, 0).0
+    assert juger(.Code(0), heure, heure, 20).0
+    assert !juger(.Code(0), heure, heure, 21).0
+    assert !juger(.Code(1), heure, heure, 0).0
+    assert !juger(.Tue(11), heure, heure, 0).0
+    assert !juger(.Vit, 0, heure, 4).0
+}
+
+test "un vieux sous-titre se reconnaît à ses octets" {
+    assert !est_ancien(b"bonjour")
+    assert !est_ancien(b"\xC3\xA9t\xC3\xA9")
+    assert est_ancien(b"\xE9t\xE9")
+    assert !est_ancien(b"\xFF\xFE\xE9\x00")
+    assert commande_externe("/a.srt", true, "/s.vtt").contains("CP1252")
+    assert !commande_externe("/a.srt", false, "/s.vtt").contains("CP1252")
+}
+
+test "WebVTT : les restes de mise en forme ASS disparaissent, le texte reste" {
+    let v = nettoyer_vtt("WEBVTT\n\n00:01.000 --> 00:02.000\n{\\an8}Bonjour {toi} {\\i1}là{\\i0}\nm 0 0 l 100 0 100 50 0 50\n\n00:03.000 --> 00:04.000\nm'en fous {\\bord\n")
+    assert v == "WEBVTT\n\n00:01.000 --> 00:02.000\nBonjour {toi} là\n\n00:03.000 --> 00:04.000\nm'en fous \n"
+    assert a_des_repliques(v)
+    assert !a_des_repliques("WEBVTT\n\n")
+}

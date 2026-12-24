@@ -1,0 +1,71 @@
+namespace video
+
+/// Une réponse de ffprobe, réduite aux champs qu'on lui demande.
+priv const REPONSE: str = r#"{"streams":[
+{"index":0,"codec_name":"mjpeg","codec_type":"video","width":600,"height":900,"disposition":{"attached_pic":1}},
+{"index":1,"codec_name":"hevc","codec_type":"video","width":1920,"height":800,"sample_aspect_ratio":"64:45","pix_fmt":"yuv420p10le","color_transfer":"smpte2084","disposition":{"default":1,"forced":0,"attached_pic":0},"tags":{"DURATION":"00:01:30.500000000"}},
+{"index":2,"codec_name":"eac3","codec_type":"audio","disposition":{"default":1},"tags":{"language":"fre","title":"VFF"}},
+{"index":3,"codec_name":"ac3","codec_type":"audio","tags":{"language":"und"}},
+{"index":4,"codec_name":"subrip","codec_type":"subtitle","disposition":{"forced":1},"tags":{"LANGUAGE":"eng"}},
+{"index":5,"codec_name":"hdmv_pgs_subtitle","codec_type":"subtitle"},
+{"index":6,"codec_name":"ttf","codec_type":"attachment"}],
+"format":{"format_name":"matroska,webm","duration":"120.021000"}}"#
+
+test "ffprobe : les pistes utiles, avec le numéro qu'elles ont dans le fichier" {
+    let s = lire_sonde("a", "/x.mkv", std.bytes.of_str(REPONSE))?
+    assert s.conteneur == "mkv"
+    assert [p.index for p in s.pistes] == [1i64, 2, 3, 4, 5]
+    // L'affiche et la police jointe ont disparu : l'image est en tête.
+    let v = s.pistes[0].clone()
+    assert v.codec == "hevc" && v.profondeur == 10 && !v.sdr && v.hauteur == 800 && v.pixel == .Some("64:45") && !v.entrelace
+    assert s.pistes[1].langue == .Some("fre") && s.pistes[1].nom == "VFF"
+    // « und » ne dit rien : mieux vaut aucune langue.
+    assert s.pistes[2].langue is .None
+    assert s.pistes[3].force && s.pistes[3].texte && s.pistes[3].langue == .Some("eng")
+    assert !s.pistes[4].texte
+}
+
+test "ffprobe : un pixel carré ou inconnu ne dit rien" {
+    for t in ["1:1", "0:1", "N/A", "", "4:0", "64:45:1", "99999:1"] {
+        assert lire_sonde("a", "/x.mkv", std.bytes.of_str(REPONSE.replace("64:45", t)))?.pistes[0].pixel is .None
+    }
+}
+
+test "ffprobe : le programme finit avec son image, pas avec la musique qui dépasse" {
+    assert lire_sonde("a", "/x.mkv", std.bytes.of_str(REPONSE))?.duree_ms == 90_500
+    // Une durée d'image absurde ne raccourcit rien.
+    assert lire_sonde("a", "/x.mkv", std.bytes.of_str(REPONSE.replace("00:01:30.5", "00:00:01.5")))?.duree_ms == 120_021
+    assert duree_ecrite("01:02:03.500000000") == 3_723_500
+    for t in ["", "12", "00:61:00", "00:00:-1", "a:b:c"] { assert duree_ecrite(t) == 0 }
+}
+
+test "ffprobe : un son qui finit nettement avant l'image garde sa fin, les autres non" {
+    let avec = REPONSE.replace("{\"language\":\"fre\",", "{\"DURATION\":\"00:01:10.250000000\",\"language\":\"fre\",")
+    assert lire_sonde("a", "/x.mkv", std.bytes.of_str(avec))?.pistes[1].fin_ms == 70_250
+    // À moins de cinq secondes de l'image, ou à une durée absurde : comme si l'on n'en savait rien.
+    for t in ["00:01:26.000000000", "00:03:00.000000000", "00:00:02.000000000", "N/A"] {
+        assert lire_sonde("a", "/x.mkv", std.bytes.of_str(avec.replace("00:01:10.250000000", t)))?.pistes[1].fin_ms == 0
+    }
+    assert lire_sonde("a", "/x.mkv", std.bytes.of_str(REPONSE))?.pistes[1].fin_ms == 0
+}
+
+test "ffprobe : sans image, sans durée ou incompréhensible, c'est illisible" {
+    for texte in [
+        "", "{", "[]",
+        r#"{"streams":[{"index":0,"codec_name":"aac","codec_type":"audio"}],"format":{"duration":"10"}}"#,
+        r#"{"streams":[{"index":0,"codec_name":"h264","codec_type":"video"}],"format":{"duration":"N/A"}}"#,
+        r#"{"streams":[{"index":0,"codec_name":"h264","codec_type":"video"}],"format":{"duration":"nan"}}"#,
+    ] { assert (try lire_sonde("a", "/x", std.bytes.of_str(texte))).is_err() }
+}
+
+test "sous-titres voisins : même nom, langue et précisions, numérotés après mille" {
+    let noms: Vec<str> = ["Le Film 2.fr.srt", "Le Film.en.sdh.srt", "Le Film.fr.forced.srt", "Le Film.jpg", "Le Film.mkv", "Le Film.srt", "Le Film.pt-br.ass"]
+    let v = sous_titres_voisins("/nas/Le Film.mkv", noms)
+    assert [p.index for p in v] == [1000i64, 1001, 1002, 1003]
+    assert [(p.langue ?? "-").clone() for p in v] == ["en", "fr", "-", "pt"]
+    assert v[0].nom == "SDH"
+    assert v[1].force && !v[0].force
+    assert v[1].chemin == .Some("/nas/Le Film.fr.forced.srt")
+    assert v[3].codec == "ass"
+    assert v[3].externe && v[3].texte
+}

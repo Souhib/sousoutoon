@@ -1,0 +1,330 @@
+/// Quoi demander à ffmpeg : le choix copie ou repli, et la liste exacte des arguments. Que des
+/// fonctions pures, et jamais de shell. Le pourquoi de chaque option est écrit à côté d'elle.
+namespace video
+
+/// Tout ce qui décide d'un flux. Deux plans de même `cle` se partagent leurs passes.
+@derive(Eq, Show)
+pub struct Plan {
+    pub cle: str,
+    pub source: Source,
+    pub copie: bool,
+    /// Décodage sans la carte graphique, quand elle a refusé ce fichier.
+    pub logiciel: bool,
+    pub qualite: str,
+    pub audio: Option<i64>,
+    pub incruste: Option<i64>,
+    /// Vrai : on garde l'horloge du fichier. Faux : elle ne part pas de zéro, ffmpeg la ramène.
+    pub horloge_fichier: bool,
+    /// Images clés, en copie seulement.
+    pub cles_ms: Vec<i64>,
+    /// Début de chaque segment, puis la fin.
+    pub bornes: Vec<i64>,
+}
+
+priv const CARTE: str = "/dev/dri/renderD128"
+/// Une conversion part un peu avant son premier segment, et coupe là où l'aurait fait une passe partie de plus loin :
+/// même image, même trame de son. Ce qui précède tombe dans un fichier que personne ne demande. Le désentrelacement
+/// et l'AAC, qui ratent leurs premières images et leur première trame, les ratent là.
+priv const ELAN_MS: i64 = 250
+/// Les coupes qu'on annonce à ffmpeg : dix mille font huit heures de lecture, et tiennent dans un argument.
+priv const COUPES_MAX: u64 = 10_000
+/// Des surfaces en plus pour ce que le décodeur retient. À la fin du fichier, il rend tout d'un coup, et ffmpeg le
+/// pousse dans les filtres sans rien encoder entre-temps : avec les dix surfaces d'usage, les dernières images se
+/// perdaient (« Cannot allocate memory »). Le h264 et le hevc peuvent en retenir seize.
+priv const RESERVE: str = "extra_hw_frames=20"
+
+pub fn image_de(s: Source) -> Option<Piste> {
+    for p in s.pistes { if p.genre == "video" { return .Some(p.clone()) } }
+    .None
+}
+
+pub fn piste_de(s: Source, index: i64) -> Option<Piste> {
+    for p in s.pistes { if p.index == index { return .Some(p.clone()) } }
+    .None
+}
+
+pub fn est_hdr(p: Plan) -> bool {
+    if image_de(p.source) is .Some(v) { !v.sdr } else { false }
+}
+
+/// Le navigateur sait-il lire cette image telle quelle ?
+pub fn lisible_tel_quel(v: Piste, codecs: [str]) -> bool {
+    let voulu = match v.codec {
+        "h264" => return v.profondeur == 8,
+        "hevc" => if v.profondeur == 10 { "hevc10" } else { "hevc8" },
+        "av1" => if v.profondeur == 10 { "av1_10" } else { "av1" },
+        _ => return false,
+    }
+    if v.profondeur > 10 { return false }
+    for c in codecs { if c == voulu { return true } }
+    false
+}
+
+/// La copie est-elle permise ? Reste à vérifier que le fichier se coupe bien (`coupable`).
+pub fn copie_permise(s: Source, codecs: [str], qualite: str, incruste: Option<i64>) -> bool {
+    let .Some(v) = image_de(s) else { return false }
+    qualite == "auto" && incruste is .None && s.conteneur == "mkv" && v.sdr && !v.entrelace && v.rotation == 0
+        && v.largeur > 0 && v.largeur <= 1920 && lisible_tel_quel(v, codecs)
+}
+
+/// Où entrer dans le fichier pour que ffmpeg parte de la dernière image clé avant `debut_ms` : cette clé,
+/// et l'instant à viser, un peu après elle, car sur un flux à images B ffmpeg recule de lui-même de 130 ms
+/// avant de chercher. Une clé suivie de trop près d'une autre ne se vise pas : on prend celle d'avant.
+/// `.None` : le début.
+pub fn entree(cles_ms: [i64], debut_ms: i64) -> Option<(i64, i64)> {
+    let i = cles_ms.len()
+    while i > 1 {
+        i -= 1
+        let c = cles_ms[i]
+        if c > debut_ms { continue }
+        let ecart = if i + 1 < cles_ms.len() { cles_ms[i + 1] - c } else { 1000 }
+        if ecart >= 300 { return .Some((c, c + std.num.min(500, ecart / 2))) }
+    }
+    .None
+}
+
+priv fn ajouter(mut a: Vec<str>, xs: [str]) { for x in xs { a.push(x.clone()) } }
+
+struct Qualite { hauteur: i64, debit: str, tampon: str }
+
+priv fn qualite_de(q: str) -> Qualite {
+    match q {
+        "720" => Qualite { hauteur: 720, debit: "3M", tampon: "6M" },
+        "480" => Qualite { hauteur: 480, debit: "1400k", tampon: "2800k" },
+        _ => Qualite { hauteur: 1080, debit: "6M", tampon: "12M" },
+    }
+}
+
+/// Largeur et hauteur paires, au plus 1920 de large, proportions de l'image affichée.
+priv fn cadre(hauteur: i64) -> str {
+    let h = "min(min($hauteur\\,ih)\\,1920/dar)"
+    "w=2*trunc(dar*$h/2):h=2*trunc($h/2)"
+}
+
+/// Les mêmes en nombres, pour un filtre qui veut des nombres. La HDR n'a que des pixels carrés.
+priv fn cadre_chiffre(v: Piste, hauteur: i64) -> (i64, i64) {
+    let l = std.num.max(v.largeur, 2)
+    let h = std.num.max(v.hauteur, 2)
+    let (w1, h1) = if l * hauteur <= 1920 * h { (std.num.min(l, l * hauteur / h), std.num.min(h, hauteur)) } else {
+        (std.num.min(l, 1920), std.num.min(h, h * 1920 / l))
+    }
+    (std.num.max(w1 / 2 * 2, 2), std.num.max(h1 / 2 * 2, 2))
+}
+
+/// HDR vers SDR par la carte. Rendre en `nv12` donnerait une image noire et un code 0.
+pub fn filtre_hdr(v: Piste, hauteur: i64) -> str {
+    let (w, h) = cadre_chiffre(v, hauteur)
+    let vers = "format=yuv420p:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+    "hwmap=derive_device=vulkan,libplacebo=w=$w:h=$h:$vers:tonemapping=bt.2390:peak_detect=0,hwdownload,format=yuv420p"
+}
+
+pub fn carte_hdr() -> Vec<str> {
+    [
+        "-init_hw_device", "drm=dr:$CARTE", "-init_hw_device", "vaapi=va@dr", "-init_hw_device", "vulkan=vk@dr",
+        "-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi", "-filter_hw_device", "vk",
+    ]
+}
+
+/// La carte sait-elle décoder cette image ? Elle annonce aussi le mpeg2, mais le rend couvert de carrés
+/// verts avec un code 0 ; le vc1 entrelacé n'a pas pu être essayé. Le processeur suffit à ces tailles.
+priv fn carte_decode(v: Piste) -> bool {
+    if v.rotation != 0 { return false }
+    match v.codec {
+        "h264" => v.profondeur == 8,
+        "hevc" | "av1" => v.profondeur <= 10,
+        _ => false,
+    }
+}
+
+/// La carte décode une image à la fois : treize fils ne vont pas plus vite, mais chacun retient une image, au départ
+/// comme à la fin. Quand rien n'est à redimensionner, l'encodeur garde les surfaces du décodeur : quelques-unes de plus.
+priv fn decodage_carte() -> Vec<str> { ["-threads", "1", "-extra_hw_frames", "8"] }
+
+/// Options d'avant le fichier, et filtre qui mène l'image jusqu'à l'encodeur de la carte. `depart` : l'instant où
+/// commence la passe.
+priv fn chaine_image(p: Plan, v: Piste, hauteur: i64, depart: i64) -> (Vec<str>, str) {
+    let avant: Vec<str> = []
+    let filtre = if p.horloge_fichier && depart > 0 { "trim=start=${secondes(depart)}," } else { "" }
+    // La première image prend l'instant du départ. Celle de certains films n'arrive qu'à 0,5 s, et le
+    // désentrelacement mange les deux premières : le premier segment aurait un trou. Et s'il n'y avait aucune image
+    // entre le départ et le premier segment, ffmpeg ne couperait pas là, et tous les numéros glisseraient d'un.
+    let calage = "setpts=if(eq(N\\,0)\\,${secondes(depart)}/TB\\,PTS),"
+    let envoi = "format=nv12,hwupload"
+    let en_memoire = true
+    if !v.sdr {
+        avant = carte_hdr()
+        ajouter(mut avant, decodage_carte())
+        filtre.push(calage)
+        filtre.push(filtre_hdr(v, hauteur))
+        envoi = "format=nv12,hwupload=derive_device=vaapi"
+    } else if carte_decode(v) && !p.logiciel {
+        avant = ["-init_hw_device", "vaapi=va:$CARTE", "-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi", "-filter_hw_device", "va"]
+        ajouter(mut avant, decodage_carte())
+        // Il attend l'image suivante pour rendre chacune, et n'aurait jamais rendu la dernière : on la lui donne deux fois.
+        if v.entrelace { filtre.push("tpad=stop=1:stop_mode=clone,deinterlace_vaapi=$RESERVE,") }
+        filtre.push(calage)
+        filtre.push("scale_vaapi=${cadre(hauteur)}:format=nv12:$RESERVE")
+        en_memoire = false
+    } else {
+        avant = ["-init_hw_device", "vaapi=va:$CARTE", "-filter_hw_device", "va"]
+        if v.entrelace { filtre.push("yadif,") }
+        filtre.push(calage)
+        filtre.push("scale=${cadre(hauteur)},setsar=1")
+    }
+    let .Some(s) = p.incruste else { return (avant, if en_memoire { "$filtre,$envoi" } else { filtre }) }
+    if !en_memoire { filtre.push(",hwdownload,format=nv12") }
+    // Le sous-titre garde ses proportions : sa hauteur suit celle de l'image, et il se centre.
+    let (_, h) = cadre_chiffre(v, hauteur)
+    (avant, "[0:${v.index}]$filtre[v];[0:$s]scale=-1:$h[s];[v][s]overlay=x=(W-w)/2:y=0:eof_action=pass:repeatlast=0,$envoi[o]")
+}
+
+priv fn entete(cadence: str, elan: str) -> Vec<str> {
+    ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-readrate", cadence.clone(), "-readrate_initial_burst", elan.clone()]
+}
+
+/// Un son sans trou de `depart_ms` à `fin_ms` : le silence remplace ce qui manque ou ne se décode pas, et prend
+/// la suite d'un son qui finit avant l'image. Un trou dans le son en ferait un dans le tampon du navigateur,
+/// qui se fige là. Le départ tombe sur un multiple de 1024 échantillons, une trame AAC : toutes les passes ont
+/// ainsi les mêmes trames, et s'enchaînent. En deux temps : `first_pts` se compte à la cadence d'entrée, et un
+/// son à 44 100 Hz partirait trop tard. `asetpts` date une passe qui commence quand le son est déjà fini.
+///
+/// `min_hard_comp` : d'office, ffmpeg laisse passer tout écart de moins de 100 ms, et le son prend cette avance sur
+/// l'image. Voir `ecart_permis`.
+///
+/// ffmpeg n'apprend qu'un son est fini qu'au bout du fichier, et l'image l'attend. Quand on connaît cette fin
+/// (`fin_son_ms`), on coupe juste avant elle : le silence se fabrique tout de suite.
+pub fn son_continu(depart_ms: i64, fin_ms: i64, fin_son_ms: i64, codec: str) -> str {
+    let n = depart_ms * 48 / 1024 * 1024
+    let long = std.num.max(fin_ms * 48 - n, 0)
+    if son_fini(depart_ms, fin_son_ms) { return "atrim=end_sample=$long,asetpts=$n+N" }
+    let coupe = if fin_son_ms > 0 { "atrim=end=${secondes(fin_son_ms - 200)}," } else { "" }
+    "aresample=48000,aresample=async=1:min_hard_comp=${ecart_permis(codec)}:first_pts=$n,${coupe}apad=whole_len=$long,asetpts=$n+N"
+}
+
+/// L'écart, en secondes, à partir duquel ffmpeg remet le son sur l'horloge du fichier, par un silence ou une coupe.
+///
+/// Un TrueHD entamé en plein film rend une trame, puis plus rien jusqu'à sa prochaine reprise, 10 à 100 ms plus tard ; et
+/// un Blu-ray monté de plusieurs clips a un petit trou à chaque raccord, qui s'ajoutent. Son horloge est juste : on comble
+/// tout. Celle des autres tremble parfois (54 ms sur un film en DTS) : à 10 ms, on hacherait un son sans défaut.
+priv fn ecart_permis(codec: str) -> str { if codec == "truehd" || codec == "mlp" { "0.01" } else { "0.06" } }
+
+/// Une passe qui part après la fin du son n'en recevrait pas une trame, et rien n'en sortirait. Juste avant, trop
+/// peu pour en être sûr.
+priv fn son_fini(depart_ms: i64, fin_son_ms: i64) -> bool { fin_son_ms > 0 && depart_ms > fin_son_ms - 1_000 }
+
+/// La fin de la piste son choisie, si elle se tait avant l'image.
+priv fn fin_du_son(p: Plan) -> i64 {
+    let .Some(i) = p.audio else { return 0 }
+    if piste_de(p.source, i) is .Some(x) { x.fin_ms } else { 0 }
+}
+
+/// L'entrée 1, un silence sans fin, pour une passe qui part après le son.
+priv fn entree_du_silence(p: Plan, depart_ms: i64) -> Vec<str> {
+    if son_fini(depart_ms, fin_du_son(p)) { ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"] } else { [] }
+}
+
+/// Un silence n'est connu qu'après coup : au retour du son, ou à la fin du fichier. L'image l'attend jusqu'à
+/// 60 s ; sans quoi des segments partiraient sans son.
+priv const ATTENTE_SON: str = "60000000"
+
+priv fn queue(p: Plan, depart_ms: i64, fin_ms: i64) -> Vec<str> {
+    let a: Vec<str> = []
+    if p.audio is .Some(i) {
+        let fin_son_ms = fin_du_son(p)
+        let codec = if piste_de(p.source, i) is .Some(x) { x.codec } else { "" }
+        ajouter(mut a, [
+            "-map", if son_fini(depart_ms, fin_son_ms) { "1:0" } else { "0:$i" },
+            "-af", son_continu(depart_ms, fin_ms, fin_son_ms, codec), "-c:a", "aac", "-ac", "2", "-b:a", "192k",
+            "-max_interleave_delta", ATTENTE_SON,
+        ])
+    }
+    ajouter(mut a, ["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-copyts"])
+    a
+}
+
+/// Où couper, en secondes : à la première image qui atteint le début de chaque segment, sur l'horloge du fichier. Un
+/// compte fait depuis le départ de la passe tomberait une image plus loin d'une passe à l'autre, et couperait encore
+/// dans les dernières images, pour un segment que la liste n'annonce pas.
+priv fn coupes(bornes: [i64], n: u64) -> str {
+    let s = ""
+    for i in n..std.num.min(nombre(bornes), n + COUPES_MAX) {
+        if i > n { s.push(",") }
+        // Les segments d'une conversion commencent tous à une seconde ronde.
+        std.text.push_i64(mut s, borne(bornes, i) / 1000)
+    }
+    s
+}
+
+/// La commande d'une passe qui commence au segment `n` et écrit dans `dossier`.
+///
+/// Copie : morceaux `0.mp4`, `1.mp4`…, un par image clé. Repli : `n.ts`, `n+1.ts`…, un par segment, et avant eux
+/// l'élan, sous le numéro `n-1`, qui n'est pas à servir.
+pub fn commande_passe(p: Plan, n: u64, dossier: str) -> Vec<str> fails { Refus } {
+    let .Some(v) = image_de(p.source) else { fail Refus.Illisible { detail: "aucune image" } }
+    let debut = borne(p.bornes, n)
+    let fin = borne(p.bornes, nombre(p.bornes))
+    if p.copie {
+        let a = entete("3", "40")
+        let depart: i64 = 0
+        if entree(p.cles_ms, debut) is .Some((cle, visee)) {
+            depart = cle
+            ajouter(mut a, ["-ss", secondes(visee), "-noaccurate_seek", "-seek_timestamp", "1"])
+        }
+        ajouter(mut a, ["-i", p.source.chemin.clone()])
+        ajouter(mut a, entree_du_silence(p, depart))
+        ajouter(mut a, ["-map", "0:${v.index}", "-c:v", "copy"])
+        if v.codec == "hevc" { ajouter(mut a, ["-tag:v", "hvc1"]) }
+        // Le format d'un pixel n'est souvent écrit que dans le mkv ; Firefox ne le lit que dans l'image, et
+        // l'afficherait écrasée.
+        if v.pixel is .Some(x) && (v.codec == "h264" || v.codec == "hevc") {
+            ajouter(mut a, ["-bsf:v", "${v.codec}_metadata=sample_aspect_ratio=${x.replace(":", "/")}"])
+        }
+        ajouter(mut a, queue(p, depart, fin))
+        ajouter(mut a, [
+            "-avoid_negative_ts", "disabled", "-max_muxing_queue_size", "2048", "-f", "hls",
+            // Une coupe à chaque image clé : ffmpeg compte ses échéances depuis son départ, pas depuis le
+            // début du programme, et ses segments ne tomberaient pas sur ceux de la liste.
+            "-hls_time", "0.001", "-hls_list_size", "2", "-hls_flags", "temp_file", "-start_number", "0",
+            "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4",
+            // Avec un `sidx`, ffmpeg impose à la première image d'un morceau la fin du précédent : en hevc à
+            // GOP ouvert, l'image clé était datée jusqu'à 330 ms trop tôt.
+            "-hls_segment_options", "movflags=+frag_discont+skip_sidx", "-hls_segment_filename", "$dossier/%d.mp4", "$dossier/l.m3u8",
+        ])
+        return a
+    }
+    let q = qualite_de(p.qualite)
+    // À la vitesse de lecture, sans plus : suspendu puis repris, ffmpeg rattrape l'horloge d'un coup, et
+    // cette rafale ferait décrocher une partie de jeu. Avec 20 s d'avance, on ne le suspend jamais. La dernière
+    // minute se fait d'un trait : si le son finit avant l'image, rien ne sort avant la fin du fichier.
+    let a = entete("1", if fin - debut <= 60_000 { "60" } else { "20" })
+    let depart = if n > 0 { debut - ELAN_MS } else { 0 }
+    let (avant, filtre) = chaine_image(p, v, q.hauteur, depart)
+    ajouter(mut a, avant)
+    if depart > 0 {
+        ajouter(mut a, ["-ss", secondes(depart)])
+        // ffmpeg ajouterait l'instant de départ du fichier : on coupe nous-mêmes, à l'horloge du fichier.
+        if p.horloge_fichier { ajouter(mut a, ["-noaccurate_seek", "-seek_timestamp", "1"]) }
+    }
+    ajouter(mut a, ["-i", p.source.chemin.clone()])
+    ajouter(mut a, entree_du_silence(p, depart))
+    if p.incruste is .None { ajouter(mut a, ["-map", "0:${v.index}", "-vf", filtre]) } else {
+        ajouter(mut a, ["-filter_complex", filtre, "-map", "[o]"])
+    }
+    ajouter(mut a, [
+        "-c:v", "h264_vaapi", "-profile:v", "high", "-b:v", q.debit.clone(), "-maxrate", q.debit.clone(), "-bufsize", q.tampon.clone(),
+        // Pas d'autre image clé que celles des coupes : à 50 images par seconde, l'encodeur en mettrait une de lui-même
+        // toutes les 2,4 s, et le segmenteur couperait là aussi.
+        "-force_key_frames", coupes(p.bornes, n), "-g", "1000",
+    ])
+    ajouter(mut a, queue(p, depart, fin))
+    if !p.horloge_fichier { a.push("-start_at_zero") }
+    ajouter(mut a, [
+        "-avoid_negative_ts", "disabled", "-max_muxing_queue_size", "2048", "-f", "hls",
+        "-hls_time", "0.001", "-hls_list_size", "2", "-hls_flags", "temp_file", "-start_number", "${std.u64.saturating_sub(n, 1)}",
+        // Au début d'un programme, l'horloge de décodage est un peu négative : sans cette option, tout le
+        // segmenteur serait décalé d'une image, et cette passe ne s'enchaînerait pas avec les autres.
+        "-hls_segment_type", "mpegts", "-hls_segment_options", "avoid_negative_ts=disabled",
+        "-hls_segment_filename", "$dossier/%d.ts", "$dossier/l.m3u8",
+    ])
+    a
+}

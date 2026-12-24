@@ -1,0 +1,119 @@
+# Généré par deploy/install-release.sh. Ne pas modifier sur le serveur.
+[Unit]
+Description=sousoutoon+ (la télé privée du tailnet)
+# Le montage du NAS est voulu, pas exigé : sans lui le site répond et le dit.
+# S'il arrive plus tard, il apparaît tout seul dans le service.
+Wants=network-online.target mnt-nas\x2dantenne.mount
+After=network-online.target tailscaled.service docker.service mnt-nas\x2dantenne.mount
+# Jamais d'abandon : en Blood, un « trap » arrête TOUT le processus (sortie 101).
+# Avec un plafond de démarrages, une requête piégée rejouée cinq fois éteindrait
+# la télé jusqu'à une intervention à la main. On relance donc toujours, de plus
+# en plus lentement ; c'est la sentinelle qui prévient, en regardant NRestarts.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=@USER@
+Group=@USER@
+SupplementaryGroups=render
+WorkingDirectory=/
+ExecStart=@ROOT@/current/bin/sousoutoon
+EnvironmentFile=@ENVFILE@
+Environment=SOUSOUTOON_PORT=@PORT@
+Environment=SOUSOUTOON_ORIGINE=https://@DOMAIN@
+Environment=SOUSOUTOON_REVISION=@ROOT@/current/REVISION
+Environment=SOUSOUTOON_JELLYFIN=http://127.0.0.1:8096
+Environment=SOUSOUTOON_TAILSCALED=/run/tailscale/tailscaled.sock
+Environment=SOUSOUTOON_SALLES=@SALLES@
+Environment=SOUSOUTOON_NAS=/mnt/nas-antenne
+Environment=SOUSOUTOON_CACHE=@CACHE@
+# La clé Jellyfin n'est copiée nulle part : systemd la lit en root au démarrage
+# et la dépose, pour ce seul service, dans un dossier en mémoire.
+LoadCredential=jellyfin.apikey:@CLE_JELLYFIN@
+LoadCredential=postgres.mdp:@CONFIG@/postgres.mdp
+Environment=SOUSOUTOON_CLE_JELLYFIN=%d/jellyfin.apikey
+Environment=SOUSOUTOON_BD=postgres://sousoutoon@127.0.0.1:@PORT_BD@/sousoutoon
+Environment=SOUSOUTOON_BD_MDP=%d/postgres.mdp
+# Garder les shaders ne gagne qu'un dixième de seconde, et sans dossier où les
+# ranger Mesa se plaint sur la sortie d'erreur de chaque ffmpeg.
+Environment=MESA_SHADER_CACHE_DISABLE=true
+CacheDirectory=@CACHE_NOM@
+CacheDirectoryMode=0700
+
+Restart=always
+RestartSec=500ms
+RestartSteps=6
+RestartMaxDelaySec=30s
+SuccessExitStatus=143 SIGTERM
+# À l'arrêt comme après un « trap », tout le groupe part : aucun ffmpeg, même
+# suspendu (systemd envoie SIGCONT après SIGTERM), ne survit à l'application.
+# Le serveur HTTP de Blood laisse 5 s aux requêtes ouvertes (drain_ms).
+KillMode=control-group
+TimeoutStopSec=10
+
+# Les parties de jeu passent avant la télé.
+Nice=5
+CPUWeight=50
+IOWeight=50
+# Mesuré par ffmpeg : copie 110 Mio et 16 fils ; conversion 200 à 710 Mio et
+# 50 fils ; HDR 440 Mio et 73 fils ; image fixe 150 Mio et 40 fils. Pire cas,
+# 3 conversions dont 1 HDR, 5 copies, un contrôle et 5 images : 3 Gio, 500 fils.
+MemoryHigh=3G
+MemoryMax=4G
+TasksMax=768
+OOMScoreAdjust=300
+
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+# Un dossier personnel contient souvent des clés. Le service ne voit que sa
+# propre arborescence, en lecture seule.
+ProtectHome=tmpfs
+BindReadOnlyPaths=@ROOT@
+InaccessiblePaths=-@ROOT@/shared/sauvegardes
+# Un autre montage du NAS pourrait figer ce qui le lit : on couvre /mnt entier
+# sans y toucher, puis on n'y repose que le nôtre.
+TemporaryFileSystem=/mnt:ro
+BindReadOnlyPaths=-/mnt/nas-antenne
+# Qui parle à Docker a les droits de root : la prise est retirée.
+InaccessiblePaths=-/run/docker.sock -/run/containerd -/run/podman -/var/snap/lxd
+InaccessiblePaths=-/media -/srv
+PrivateTmp=yes
+# /dev réduit aux pseudo-périphériques et à la carte graphique (rendu et vidéo
+# seulement : card0, qui commande l'écran, n'y est pas).
+PrivateDevices=yes
+BindPaths=-/dev/dri/renderD128
+DeviceAllow=/dev/dri/renderD128 rw
+PrivateIPC=yes
+# Sans PrivateUsers, tout processus du même compte offrirait par
+# /proc/<pid>/root le dossier personnel et tout /mnt, et ses clés par
+# /proc/<pid>/environ (essayé).
+PrivateUsers=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# @resources reste permis : ffmpeg tourne sous « nice », et Mesa règle ses fils.
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_INET AF_UNIX
+# Tout est sur la boucle locale : Jellyfin, PostgreSQL, Caddy, le jeu voisin.
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

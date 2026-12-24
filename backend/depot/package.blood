@@ -1,0 +1,14 @@
+/// Migrations et requêtes. Ne connaît que l'interface `sql.Db` : la base est choisie par l'appelant.
+Package {
+    name: "depot"
+    caps: [.Clock]
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "programmation" }
+    ]
+    test_deps: [
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "verify", source: .Blood }
+    ]
+    test_caps: [.Clock, .Fs, .Stdio]
+}

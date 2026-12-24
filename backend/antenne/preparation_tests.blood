@@ -1,0 +1,368 @@
+namespace antenne
+
+priv fn chantier() -> Acces { Acces.new("http://jellyfin.essai", "cle-secrete", bibliotheques_d_essai()) }
+
+/// Une bibliothèque par chaîne, au nom facile à retrouver dans une adresse.
+priv fn bibliotheques_d_essai() -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    for d in definitions() { let _ = m.insert(d.id.clone(), "bib-${d.id}") }
+    m
+}
+
+test "préparation : une série sans aucun premier épisode s'enregistre, mais on la relit bientôt" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.Stdio.Null, http.SseHub.None, std.sys.MemFs,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Etat.EnMemoire(0) } {
+            allumer([])?
+            let releve = Releve.vierge()
+            jellyfin_donne([], [EPISODE_3])
+            assert !tour_catalogue(chantier(), mut releve)
+            assert depot.sans_episode()?.map { x => x.nom.clone() } == ["Les Vampires (1915)"]
+        }
+    }
+}
+
+/// Un NAS en mémoire : un fichier absent ne se lit pas, un « casse » se lit à moitié, et `/ffprobe-casse` met
+/// tout le monde en panne.
+layer Atelier.EnMemoire: Atelier needs { std.sys.Fs } {
+    fn examiner(item: str, chemin: str) -> video.Source fails { video.Refus } {
+        let sain = !(std.sys.Fs.exists("/ffprobe-casse") ?? true) && (std.sys.Fs.exists(chemin) ?? false)
+        if !sain { fail video.Refus.Illisible { detail: "examen impossible" } }
+        video.Source { chemin: chemin.clone(), ..source_d_essai(item, 5_400_000) }
+    }
+    fn controler(source: video.Source, _dossier: str) -> video.Controle fails { video.Interrompu } {
+        video.Controle { lisible: !source.item.contains("casse"), detail: "fichier abîmé", sous_titres: [], source: source.clone() }
+    }
+    fn image_fixe(_source: video.Source, _position_ms: i64, _dossier: str, _nom: str) -> video.Prise fails { video.Refus } { fail .Perdue }
+    fn convertir(_depuis: str, _vers: str, _largeur: u64) -> bool { false }
+    fn monte(_l: Lieux) -> bool { true }
+}
+
+priv fn poser_les_fichiers(ids: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/n/Films")?
+    for id in ids { std.sys.Fs.write("/n/Films/$id.mkv", b"x".to_vec())? }
+}
+
+/// Le message d'un ennui en cours, vide s'il n'y est pas.
+priv fn ennui(cle: str) -> str needs { Carnet, std.sys.Clock } {
+    for c in Carnet.constats(depot.maintenant_ms()) { if c.key == cle { return c.message.clone() } }
+    ""
+}
+
+/// Prépare et refait la grille pendant une heure, comme les tâches de fond.
+priv fn laisser_tourner(mut e: Echecs) needs {
+    Etat, Carnet, Atelier, http.Client, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Random, std.sys.Stdio,
+} fails { sql.Error, std.os.Errno } {
+    for _i in 0..36 {
+        let _ = tout_preparer(mut e)?
+        if Etat.grille_demandee() { let _ = tour_grille(depot.secret("noms")?, lieux_d_essai()) }
+        avancer_l_horloge(100)
+    }
+}
+
+/// Fait tous les gestes possibles à cet instant. Rend leur nombre.
+priv fn tout_preparer(mut e: Echecs) -> u64
+    needs { Etat, Carnet, Atelier, http.Client, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.os.Errno }
+{
+    let n: u64 = 0
+    while n < 200 && preparer(chantier(), depot.secret("noms")?, lieux_d_essai(), mut e) != 5_000 { n += 1 }
+    n
+}
+
+priv fn a_l_antenne(id: str) -> EnGrille needs { Etat } fails { Faux } {
+    for p in Etat.passages("films") { if p.brut.item == id { return p.clone() } }
+    fail Faux { detail: "$id n'est pas en mémoire" }
+}
+
+test "préparation : pistes et titres français, une seule fois chacun" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire, AtelierFactice(true),
+    } {
+        provide { Etat.EnMemoire(0) } {
+            allumer(["a", "b"])?
+            http.ClientStubCtrl.on_post("/Items/RemoteSearch/Movie", 200u16, "[{\"Name\":\"Le Film\",\"Overview\":\"Un homme et une femme se retrouvent dans la ville où ils sont nés.\",\"SearchProviderName\":\"TheMovieDb\"}]")
+            let e = Echecs.aucun()
+            assert tout_preparer(mut e)? == 4
+            let a = a_l_antenne("a")?
+            assert a.vu.titre == "Le Film" && a.vu.titre_original == .Some("Film a") && a.vu.resume_langue == .Some("fr")
+            assert std.json.decode<video.Source>(a.brut.source ?? "")?.item == "a"
+            let demandes = http.ClientStubCtrl.requests()
+            assert demandes.len() == 2
+            // La clé voyage dans un en-tête, jamais dans une adresse.
+            assert !demandes[0].url.contains("cle-secrete") && demandes[0].headers.get("Authorization") == .Some("MediaBrowser Token=\"cle-secrete\"")
+        }
+    }
+}
+
+test "préparation : un fichier illisible sort au second essai, et la grille se refait sans lui" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire, AtelierFactice(true),
+    } {
+        provide { Etat.EnMemoire(0) } {
+            allumer(["a", "casse"])?
+            let _ = Etat.grille_demandee()
+            let e = Echecs.aucun()
+            let _ = tout_preparer(mut e)?
+            // Le premier échec attend : un NAS qui tombe met une minute à se voir.
+            assert depot.refuses()?.is_empty() && !Etat.grille_demandee()
+            avancer_l_horloge(91)
+            let _ = tout_preparer(mut e)?
+            assert depot.refuses()?.len() == 1 && Etat.grille_demandee()
+            assert tour_grille(depot.secret("noms")?, lieux_d_essai())
+            for p in Etat.passages("films") { assert p.brut.item == "a" }
+        }
+    }
+}
+
+test "préparation : NAS absent, aucun fichier n'est accusé" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire, AtelierFactice(false), std.tasks.PoolTasks,
+    } {
+        provide { Etat.EnMemoire(0) } {
+            allumer(["casse", "coupe"])?
+            let sel = depot.secret("noms")?
+            let e = Echecs.aucun()
+            for _i in 0..20 {
+                let _ = preparer(chantier(), sel, lieux_d_essai(), mut e)
+                let _ = controler(sel, lieux_d_essai(), mut e)
+                avancer_l_horloge(100)
+            }
+            assert depot.refuses()?.is_empty()
+            assert sql"SELECT max(essais) FROM fiches".scalar<i64>()? == 0
+        }
+    }
+}
+
+test "contrôle : le bon est noté avec ses sous-titres, celui qui nous tue deux fois est écarté" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        Carnet.EnMemoire, AtelierFactice(true), std.tasks.PoolTasks,
+    } {
+        provide { Etat.EnMemoire(0) } {
+            allumer(["a", "b"])?
+            let sel = depot.secret("noms")?
+            for id in ["a", "b"] { depot.poser_source(id, std.json.encode(source_d_essai(id, 5_400_000)))? }
+            // Celui qui passe a peut-être fait tomber l'application deux fois : on ne le coupe pas pour autant.
+            let .Some(p) = Etat.programme("films", .None, depot.maintenant_ms()) else { fail Faux { detail: "rien à l'antenne" } }
+            depot.compter_essai(p.brut.item)?
+            depot.compter_essai(p.brut.item)?
+            rafraichir("films", sel, lieux_d_essai())?
+            let e = Echecs.aucun()
+            for _i in 0..4 { let _ = controler(sel, lieux_d_essai(), mut e) }
+            assert depot.refuses()?.is_empty()
+            depot.annuler_essai(p.brut.item)?
+            depot.annuler_essai(p.brut.item)?
+            if p.brut.item == "b" { avancer_l_horloge(5_400) }
+
+            depot.compter_essai("b")?
+            depot.compter_essai("b")?
+            rafraichir("films", sel, lieux_d_essai())?
+            std.sys.Fs.make_dir_all("/c/prep/${a_l_antenne("a")?.prep}")?
+            for _i in 0..4 { let _ = controler(sel, lieux_d_essai(), mut e) }
+            let a = a_l_antenne("a")?
+            // Un contrôle réussi remet le compteur à zéro : le refaire un an plus tard ne l'accuse pas.
+            assert a.brut.essais == .Some(0)
+            assert a.brut.controle == .Some(1) && a.brut.sous_titres == .Some("[3]")
+            let refuses = depot.refuses()?
+            assert refuses.len() == 1 && refuses[0].nom == "Film b"
+
+            // Rien d'autre à faire tant que ses sous-titres sont là ; effacés, on les refait.
+            let seul = [a_l_antenne("a")?]
+            assert prochain_controle(seul, "/c", e, depot.maintenant_ms()) is .None
+            std.sys.Fs.remove_tree("/c/prep/${a.prep}")?
+            assert prochain_controle(seul, "/c", e, depot.maintenant_ms()) is .Some(_)
+        }
+    }
+}
+
+test "refus : une panne d'à côté n'accuse aucun fichier, se voit, et ne laisse pas de trace" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Atelier.EnMemoire, Etat.EnMemoire(0) } {
+            let ids = ["film$i" for i in 0..12]
+            poser_les_fichiers(ids)?
+            // ffprobe cassé dès le premier jour : aucun fichier ne peut témoigner pour les autres.
+            std.sys.Fs.write("/ffprobe-casse", b"x".to_vec())?
+            allumer(ids)?
+            let e = Echecs.aucun()
+            laisser_tourner(mut e)?
+            assert depot.refuses()?.is_empty() && ennui("refus_suspendus").contains("aucun fichier ne se lit")
+
+            // Réparé : tout se lit, et l'ennui se lève seul.
+            std.sys.Fs.remove("/ffprobe-casse")?
+            laisser_tourner(mut e)?
+            assert sql"SELECT count(*) FROM fiches WHERE source IS NULL".scalar<i64>()? == 0
+            assert ennui("refus_suspendus") == ""
+
+            // Le dossier de la chaîne est renommé, alors que la moitié des fichiers n'a pas encore été lue.
+            for i in 0..6 { depot.oublier_source(ids[i])? }
+            std.sys.Fs.rename("/n/Films", "/n/Films.deplace")?
+            Etat.demander_grille()
+            laisser_tourner(mut e)?
+            assert depot.refuses()?.is_empty() && ennui("refus_suspendus").contains("a disparu")
+
+            // Le dossier est là, mais vide : ce sont les fichiers déjà lus qui le disent.
+            std.sys.Fs.make_dir_all("/n/Films")?
+            laisser_tourner(mut e)?
+            assert depot.refuses()?.is_empty() && ennui("refus_suspendus").contains("se lisaient")
+        }
+    }
+}
+
+test "refus : au-delà d'une part de la chaîne, plus rien n'est écarté et le problème se voit" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire, AtelierFactice(true),
+    } {
+        provide { Etat.EnMemoire(0) } {
+            let ids = ["casse$i" for i in 0..12]
+            ids.push("a")
+            allumer(ids)?
+            depot.poser_source("a", std.json.encode(source_d_essai("a", 5_400_000)))?
+            let e = Echecs.aucun()
+            for _i in 0..5 { laisser_tourner(mut e)? }
+            assert depot.refuses()?.len() == ECARTES_MIN.to_u64()
+            assert ennui("refus_suspendus").contains("3 fichiers déjà écartés sur 13")
+
+            // Un jour plus tard, les premiers ont une nouvelle chance.
+            avancer_l_horloge(86_400)
+            assert tour_grille(depot.secret("noms")?, lieux_d_essai()) && depot.refuses()?.is_empty()
+        }
+    }
+}
+
+test "refus : un fichier absent n'est mis de côté qu'une heure" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Atelier.EnMemoire, Etat.EnMemoire(0) } {
+            poser_les_fichiers(["a", "b"])?
+            allumer(["a", "b", "parti"])?
+            let e = Echecs.aucun()
+            for _i in 0..3 {
+                let _ = tout_preparer(mut e)?
+                avancer_l_horloge(91)
+            }
+            assert depot.refuses()? == [depot.Ecarte { chaine: "films", nom: "Film parti", detail: "fichier absent" }]
+            poser_les_fichiers(["parti"])?
+            avancer_l_horloge(3_600)
+            assert tour_grille(depot.secret("noms")?, lieux_d_essai())
+            laisser_tourner(mut e)?
+            assert depot.refuses()?.is_empty()
+            assert sql"SELECT count(*) FROM fiches WHERE id = 'parti' AND source IS NOT NULL AND refus = 0".scalar<i64>()? == 1
+        }
+    }
+}
+
+test "contrôle : une partie de jeu l'interrompt sans que cela compte contre le fichier" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        Carnet.EnMemoire, AtelierFactice(true), std.tasks.PoolTasks,
+    } {
+        provide { Etat.EnMemoire(0) } {
+            allumer(["coupe"])?
+            let sel = depot.secret("noms")?
+            depot.poser_source("coupe", std.json.encode(source_d_essai("coupe", 5_400_000)))?
+            rafraichir("films", sel, lieux_d_essai())?
+            let e = Echecs.aucun()
+            Carnet.noter_partie(true)
+            for _i in 0..5 { let _ = controler(sel, lieux_d_essai(), mut e) }
+            Carnet.noter_partie(false)
+            let p = a_l_antenne("coupe")?
+            assert p.brut.essais == .Some(0) && prochain_controle([p.clone()], "/c", e, depot.maintenant_ms()) is .Some(_)
+            // Sans partie, deux échecs suffisent pour passer à autre chose.
+            let _ = controler(sel, lieux_d_essai(), mut e)
+            avancer_l_horloge(91)
+            let _ = controler(sel, lieux_d_essai(), mut e)
+            avancer_l_horloge(91)
+            assert prochain_controle([p], "/c", e, depot.maintenant_ms()) is .None && depot.refuses()?.is_empty()
+        }
+    }
+}
+
+test "grille : une chaîne sans programme en cours se voit, et l'horloge corrigée en arrière ne bloque rien" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None, Carnet.EnMemoire,
+    } {
+        provide { Etat.EnMemoire(0) } {
+            allumer(["a"])?
+            let vides = ennui("antenne_vide")
+            assert vides.contains("Séries") && vides.contains("Spectacles") && !vides.contains("Films")
+        }
+    }
+    assert est_l_heure(1_000, 1_000, 60_000) && !est_l_heure(999, 1_000, 60_000) && !est_l_heure(1_000, 61_000, 60_000)
+    // Deux heures d'avance au démarrage, puis l'heure juste.
+    assert est_l_heure(1_000, 7_201_000, 60_000)
+}
+
+test "catalogue : une bibliothèque en panne et un élément abîmé n'empêchent pas de lire le reste" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.Stdio.Null, http.SseHub.None, std.sys.MemFs,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Etat.EnMemoire(0) } {
+            allumer(["a", "b"])?
+            for d in definitions() {
+                let genre = if d.regle is .Unitaires { "Movie" } else { "Series" }
+                let adresse = "/Items?ParentId=bib-${d.id}&IncludeItemTypes=$genre&Recursive=true&SortBy=SortName&EnableUserData=false&Fields=$CHAMPS&StartIndex=0&Limit=500"
+                http.ClientStubCtrl.on(.Get, http.StubMatch.Target { target: adresse }, if d.id == "series" { 500u16 } else { 200u16 }, """
+                    {"TotalRecordCount":3,"Items":[
+                    {"Id":"${d.id}-1","Name":"Bon","RunTimeTicks":60000000000,"Path":"/media/films/bon.mkv"},
+                    {"Id":"${d.id}-2","Name":"Résumé abîmé","Overview":"Un \\u0000 homme","RunTimeTicks":60000000000,"Path":"/media/films/nul.mkv"},
+                    {"Id":"${d.id}-3","Name":"Un tick","RunTimeTicks":1,"Path":"/media/films/tick.mkv"}]}
+                """)
+            }
+            http.ClientStubCtrl.on_get("/Items", 200u16, "{\"TotalRecordCount\":0,\"Items\":[]}")
+            let releve = Releve.vierge()
+            assert !tour_catalogue(chantier(), mut releve)
+            for d in definitions() { assert depot.nombre_de_titres(d.id)? == (if d.id == "series" { 0 } else { 2 }) }
+            let films = depot.lire_catalogue("films")?
+            assert films.nombre() == 1 && films.duree("films-1") is .Some(_)
+            let dit = ennui("jellyfin_muet")
+            assert dit.contains("Séries") && dit.contains("500") && !dit.contains("Films") && ennui("base_muette") == ""
+        }
+    }
+}
+
+test "catalogue : relu chez Jellyfin par pages, gardé tel quel s'il se tait" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.Stdio.Null, http.SseHub.None, std.sys.MemFs,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Etat.EnMemoire(0) } {
+            allumer(["a", "b"])?
+            let releve = Releve.vierge()
+            http.ClientStubCtrl.on_error(.Get, http.StubMatch.Any, http.RequestError.Connect { detail: "refused" })
+            assert !tour_catalogue(chantier(), mut releve)
+            assert depot.nombre_de_titres("films")? == 2
+            let ennuis = [c.key.clone() for c in Carnet.constats(0)]
+            assert ennuis.contains("jellyfin_muet")
+            for c in Carnet.constats(0) { assert !c.message.contains("cle-secrete") }
+
+            // Une page tronquée n'est pas un catalogue.
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_get("/Items", 200u16, "{\"Items\":[{\"Id\":\"a\",\"Name\":\"A\"}],\"TotalRecordCount\":2")
+            assert !tour_catalogue(chantier(), mut releve)
+
+            // Des bibliothèques toutes vides ne remplacent rien.
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_get("/Items", 200u16, "{\"Items\":[],\"TotalRecordCount\":0}")
+            assert !tour_catalogue(chantier(), mut releve)
+            assert depot.nombre_de_titres("films")? == 2
+            let apres = [c.key.clone() for c in Carnet.constats(0)]
+            assert !apres.contains("jellyfin_muet")
+
+            http.ClientStubCtrl.clear_requests()
+            let _ = tour_catalogue(chantier(), mut releve)
+            for r in http.ClientStubCtrl.requests() { assert !r.url.contains("MediaS") && !r.url.contains("cle-secrete") }
+        }
+    }
+}

@@ -1,0 +1,19 @@
+/// L'exécutable : HTTP, événements, identité, tâches de fond, assemblage des autres paquets.
+Package {
+    name: "antenne"
+    entry: "antenne.main"
+    deps: [
+        Dep { name: "programmation" }
+        Dep { name: "jellyfin" }
+        Dep { name: "depot", caps: [.Clock] }
+        Dep { name: "video", caps: [.Clock, .Fs, .Process, .Random, .Stdio] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    test_deps: [
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "verify", source: .Blood }
+    ]
+}

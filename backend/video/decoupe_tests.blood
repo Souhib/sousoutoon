@@ -1,0 +1,61 @@
+namespace video
+
+test "copie : on coupe à la première image clé qui atteint l'échéance, et l'échéance avance d'un pas" {
+    // La clé 1900 suit de trop près : l'échéance est à 2000. 5000 en rattrape une, 5600 la suivante.
+    assert decouper_copie([0, 400, 1000, 1900, 2100, 5000, 5600, 6200], 7000) == [0, 1000, 2100, 5000, 5600, 6200, 7000]
+    // Même en retard, on ne coupe pas à chaque image : 5040 et 5080 restent dans le segment de 5000.
+    assert decouper_copie([0, 5000, 5040, 5080, 5520], 7000) == [0, 5000, 5520, 7000]
+    assert decouper_copie([0], 700) == [0, 700]
+    // Une image clé après la fin annoncée ne fait pas un segment.
+    assert decouper_copie([0, 1000, 9000], 5000) == [0, 1000, 5000]
+}
+
+test "repli : des pas de trois secondes, et le petit reste va au dernier" {
+    assert decouper_repli(9000) == [0, 3000, 6000, 9000]
+    assert decouper_repli(9400) == [0, 3000, 6000, 9400]
+    assert decouper_repli(9500) == [0, 3000, 6000, 9000, 9500]
+    assert decouper_repli(0) == [0, 1]
+    // 60 jours : la numérotation à cinq chiffres tient.
+    assert nombre(decouper_repli(5_184_000_000)) <= 99_999
+}
+
+test "le segment d'un instant est celui qui le contient, y compris aux bords" {
+    let b: Vec<i64> = [0, 1000, 2100, 5000, 6000]
+    for n in 0..4u64 {
+        assert segment_a(b, borne(b, n)) == n
+        assert segment_a(b, borne(b, n + 1) - 1) == n
+    }
+    assert segment_a(b, 0 - 50) == 0
+    assert segment_a(b, 6000) == 3
+    assert segment_a(b, std.i64.MAX) == 3
+    assert borne(b, 99) == 6000
+    assert borne([], 3) == 0
+    assert nombre([]) == 0
+}
+
+test "un fichier se copie s'il a des images clés régulières dès le début" {
+    let bon = Index { cles_ms: [i * 2000 for i in 0..500i64], duree_ms: 1_000_000 }
+    assert coupable(bon, 1_000_000)
+    // Un trou de plus de 30 s, à la fin comme au milieu.
+    assert !coupable(bon, 1_040_000)
+    assert !coupable(Index { cles_ms: [0, 1000, 60_000], duree_ms: 61_000 }, 61_000)
+    // Une horloge qui commence tard, une rafale d'images clés, rien du tout.
+    assert !coupable(Index { cles_ms: [5000, 6000], duree_ms: 8000 }, 8000)
+    assert !coupable(Index { cles_ms: [i * 40 for i in 0..500i64], duree_ms: 20_000 }, 20_000)
+    assert !coupable(Index { cles_ms: [], duree_ms: 8000 }, 8000)
+    assert !coupable(Index { cles_ms: [0], duree_ms: 0 }, 0)
+}
+
+test "les secondes s'écrivent toujours avec trois décimales" {
+    assert secondes(0) == "0.000"
+    assert secondes(7) == "0.007"
+    assert secondes(1_050) == "1.050"
+    assert secondes(5_400_123) == "5400.123"
+    assert secondes(0 - 3) == "0.000"
+}
+
+test "la liste annonce tout le programme, l'en-tête en copie, et la position de départ" {
+    let l = texte_liste([0, 1000, 2100, 5000], "mp4", "/flux/j", 1500)
+    assert l == "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-TARGETDURATION:3\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-START:TIME-OFFSET=1.500,PRECISE=YES\n#EXT-X-MAP:URI=\"/flux/j/i.mp4\"\n#EXTINF:1.000,\n/flux/j/0.mp4\n#EXTINF:1.100,\n/flux/j/1.mp4\n#EXTINF:2.900,\n/flux/j/2.mp4\n#EXT-X-ENDLIST\n"
+    assert !texte_liste([0, 3000], "ts", "/flux/j", 0).contains("EXT-X-MAP")
+}

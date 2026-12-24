@@ -1,0 +1,140 @@
+namespace antenne
+
+priv fn page(texte: str) -> Vec<jellyfin.Element> fails { std.json.Bad } {
+    let p = jellyfin.Page.lire(texte)?
+    p.items
+}
+
+priv const SERIES: str = """
+    {"TotalRecordCount":2,"Items":[
+    {"Id":"aa","Name":"Fantômas","Overview":"Un homme masqué.","Genres":["Drama"],"ProviderIds":{"Tmdb":"100"},"Path":"/media/series/Fantômas",
+     "ImageTags":{"Primary":"01","Logo":"02"},"BackdropImageTags":["03","04"]},
+    {"Id":"bb","Name":"Sans début","Path":"/media/series/Sans début","ImageTags":{},"BackdropImageTags":[]}]}
+    """
+
+priv const EPISODES: str = """
+    {"TotalRecordCount":4,"Items":[
+    {"Id":"a1","Name":"Le Train perdu","SeriesId":"aa","ParentIndexNumber":1,"IndexNumber":1,"RunTimeTicks":30000000000,"Path":"/media/series/Fantômas/S01E01.mkv"},
+    {"Id":"a2","Name":"La Rose noire","SeriesId":"aa","ParentIndexNumber":1,"IndexNumber":2,"RunTimeTicks":30000000000,"Path":"/media/series/Fantômas/S01E02.mkv"},
+    {"Id":"b2","Name":"Deux","SeriesId":"bb","ParentIndexNumber":1,"IndexNumber":2,"RunTimeTicks":30000000000,"Path":"/media/series/Sans début/2.mkv"},
+    {"Id":"a0","Name":"Bonus","SeriesId":"aa","ParentIndexNumber":0,"IndexNumber":1,"RunTimeTicks":30000000000}]}
+    """
+
+test "catalogue : une série ne donne que son premier épisode, avec les images de la série" {
+    let l = composer(.PremierEpisode, page(SERIES)?, page(EPISODES)?)
+    assert l.titres.len() == 2
+    assert l.titres[0].tmdb == .Some("100")
+    assert l.fiches.len() == 1
+    let f = l.fiches[0]
+    assert f.id == "a1" && f.titre == "aa" && f.nom_titre == .Some("Fantômas") && f.episode == .Some(1)
+    assert f.duree_ms == 3_000_000
+    let v = std.json.decode<Vues>(f.images)?
+    assert v.dossier == "/media/series/Fantômas" && v.base == ""
+    assert v.fond == .Some(Vue { item: "aa", etiquette: "03" })
+    assert v.logo == .Some(Vue { item: "aa", etiquette: "02" })
+}
+
+test "catalogue : tous les épisodes, sauf les bonus et ceux qui n'ont pas de fichier" {
+    let l = composer(.TousLesEpisodes, page(SERIES)?, page(EPISODES)?)
+    let ids = [f.id.clone() for f in l.fiches]
+    ids.sort()
+    assert ids == ["a1", "a2", "b2"]
+}
+
+test "catalogue : films, images disque, dossiers partagés, étiquettes douteuses" {
+    let films = page("""
+        {"TotalRecordCount":4,"Items":[
+        {"Id":"f1","Name":"Seul","RunTimeTicks":60000000000,"Path":"/media/films/Seul (2001)/Seul.v2.mkv","ImageTags":{"Primary":"01"}},
+        {"Id":"f2","Name":"Un","RunTimeTicks":60000000000,"Path":"/media/films/Saga/un.mkv","ImageTags":{"Primary":"../../x"}},
+        {"Id":"f3","Name":"Deux","RunTimeTicks":60000000000,"Path":"/media/films/Saga/deux.ISO"},
+        {"Id":"f4","Name":"Pas encore là","RunTimeTicks":60000000000}]}
+    """)?
+    let l = composer(.Unitaires, films, [])
+    assert l.fiches.len() == 3
+    let seul = std.json.decode<Vues>(l.fiches[0].images)?
+    assert seul.dossier == "/media/films/Seul (2001)" && seul.base == "/media/films/Seul (2001)/Seul.v2"
+    let un = std.json.decode<Vues>(l.fiches[1].images)?
+    assert un.dossier == "" && un.base == "/media/films/Saga/un" && un.affiche is .None
+    assert l.fiches[2].refus is .Some(_)
+    assert l.fiches[0].refus is .None
+}
+
+test "catalogue : une perte brutale attend une confirmation, une bibliothèque vide n'est jamais crue" {
+    assert credible(100, 60, false)
+    assert !credible(100, 40, false)
+    assert credible(100, 40, true)
+    assert !credible(100, 0, true)
+    assert credible(0, 5, false)
+}
+
+test "chemins : traduits vers notre montage, et jamais au-dehors" {
+    let dossiers: Vec<Dossier> = [Dossier { chez_lui: "/media/films", chez_nous: "Videos/Films" }, Dossier { chez_lui: "/media/series", chez_nous: "Series" }]
+    let l = Lieux { cache: "/c", nas: "/mnt/nas-antenne", dossiers }
+    assert chemin_du_nas("/media/films/A/a.mkv", l) == .Some("/mnt/nas-antenne/Videos/Films/A/a.mkv")
+    assert chemin_du_nas("/media/series/Fantômas", l) == .Some("/mnt/nas-antenne/Series/Fantômas")
+    assert dossier_du_nas("/media/films/A/a.mkv", l) == .Some("/mnt/nas-antenne/Videos/Films")
+    assert chemin_du_nas("/media/films/../../etc/passwd", l) is .None
+    assert chemin_du_nas("/media/filmsdautrefois/a.mkv", l) is .None && chemin_du_nas("/media/autre/a.mkv", l) is .None
+    assert chemin_du_nas("/media/films/", l) is .None
+    // Le montage se reconnaît à ce qu'il contient : son point, lui, reste là quand le NAS n'y est plus.
+    assert temoin(l) == "/mnt/nas-antenne/Videos"
+}
+
+priv const VUES: str = "{\"dossier\":\"/media/films/A\",\"base\":\"/media/films/A/a\",\"affiche\":{\"item\":\"f1\",\"etiquette\":\"01\"}}"
+
+/// Un convertisseur qui recopie, et refuse les `.svg`.
+priv layer Atelier.Copiste: Atelier needs { std.sys.Fs } {
+    fn examiner(_item: str, _chemin: str) -> video.Source fails { video.Refus } { fail .Perdue }
+    fn controler(_source: video.Source, _dossier: str) -> video.Controle fails { video.Interrompu } { fail video.Interrompu { detail: "essai" } }
+    fn image_fixe(_source: video.Source, _position_ms: i64, _dossier: str, _nom: str) -> video.Prise fails { video.Refus } { fail .Perdue }
+    fn convertir(depuis: str, vers: str, _largeur: u64) -> bool {
+        if depuis.ends_with(".svg") { return false }
+        let ecrit: Option<()> = try { std.sys.Fs.write(vers, std.sys.Fs.read(depuis)?)? }
+        ecrit is .Some(_)
+    }
+    fn monte(_l: Lieux) -> bool { true }
+}
+
+test "images : prises à côté du film sans rien demander à Jellyfin" {
+    let vues = std.json.decode<Vues>(VUES)?
+    let a = Acces.new("http://jellyfin.essai", "cle", bibliotheques_d_essai())
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        provide { Atelier.Copiste } {
+            std.sys.Fs.make_dir_all("/c/images")?
+            std.sys.Fs.make_dir_all("/n/Films/A")?
+            std.sys.Fs.write("/n/Films/A/poster.jpg", b"dossier".to_vec())?
+            std.sys.Fs.write("/n/Films/A/a-poster.jpg", b"propre".to_vec())?
+            assert images_presentes("/c", "sel", vues).affiche == .None
+            let .Some(attendue) = attendues("sel", vues).affiche else { fail Faux { detail: "affiche attendue" } }
+            copier_image(a, attendue, lieux_d_essai())?
+            let .Some(url) = images_presentes("/c", "sel", vues).affiche else { fail Faux { detail: "affiche absente" } }
+            assert url.starts_with("/images/") && url.ends_with(".webp")
+            assert !url.contains("f1")
+            assert std.sys.Fs.read("/c$url")? == b"propre".to_vec()
+            assert http.ClientStubCtrl.requests().is_empty()
+        }
+    }
+}
+
+test "images : demandées à Jellyfin seulement si aucun fichier voisin n'existe" {
+    let vues = std.json.decode<Vues>(VUES)?
+    let a = Acces.new("http://jellyfin.essai", "cle", bibliotheques_d_essai())
+    let webp = b"RIFF\x10\x00\x00\x00WEBPVP8 des octets".to_vec()
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        provide { Atelier.Copiste } {
+            std.sys.Fs.make_dir_all("/c/images")?
+            http.ClientStubCtrl.on_bytes(.Get, http.StubMatch.Any, 200, webp)
+            let .Some(attendue) = attendues("sel", vues).affiche else { fail Faux { detail: "affiche attendue" } }
+            copier_image(a, attendue, lieux_d_essai())?
+            assert images_presentes("/c", "sel", vues).affiche is .Some(_)
+            assert http.ClientStubCtrl.requests().len() == 1
+
+            // Un refus de Jellyfin se dit tel quel : ce n'est pas une panne de notre disque.
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on(.Get, http.StubMatch.Any, 404u16, "")
+            let motif = ""
+            copier_image(a, attendue, lieux_d_essai()) catch { p => motif = "$p" }
+            assert motif.contains("404")
+        }
+    }
+}

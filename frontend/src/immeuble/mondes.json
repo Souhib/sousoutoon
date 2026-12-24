@@ -1,0 +1,506 @@
+{
+  "bureau": {
+    "facade": {
+      "l": 1440,
+      "h": 900,
+      "margeX": 200,
+      "margeHaut": 20,
+      "margeBas": 160,
+      "fond": {
+        "taille": [
+          2484,
+          1458
+        ],
+        "couleurs": "facade-bureau-fond.webp?v=72af670c",
+        "alpha": "facade-bureau-alpha.webp?v=0342a441"
+      },
+      "lumieres": [
+        {
+          "taille": [
+            2484,
+            1458
+          ],
+          "canaux": [
+            {
+              "nom": "ciel",
+              "gain": 0.392,
+              "fichier": "facade-bureau-ciel.webp?v=5851a3af"
+            },
+            {
+              "nom": "soleil",
+              "gain": 0.4481,
+              "fichier": "facade-bureau-soleil.webp?v=535f9649"
+            }
+          ]
+        },
+        {
+          "taille": [
+            1242,
+            729
+          ],
+          "canaux": [
+            {
+              "nom": "series",
+              "gain": 3.4054,
+              "fichier": "facade-bureau-series.webp?v=a530b812"
+            },
+            {
+              "nom": "animes",
+              "gain": 3.619,
+              "fichier": "facade-bureau-animes.webp?v=6ed50828"
+            },
+            {
+              "nom": "dessins-animes",
+              "gain": 1.4921,
+              "fichier": "facade-bureau-dessins-animes.webp?v=6fec597b"
+            },
+            {
+              "nom": "films",
+              "gain": 3.7272,
+              "fichier": "facade-bureau-films.webp?v=ded6c583"
+            }
+          ]
+        },
+        {
+          "taille": [
+            1242,
+            729
+          ],
+          "canaux": [
+            {
+              "nom": "spectacles",
+              "gain": 3.6317,
+              "fichier": "facade-bureau-spectacles.webp?v=da466be9"
+            },
+            {
+              "nom": "lampes",
+              "gain": 3.2035,
+              "fichier": "facade-bureau-lampes.webp?v=baf2e135"
+            }
+          ]
+        }
+      ],
+      "fenetres": {
+        "series": {
+          "image": {
+            "x": 70.74,
+            "y": 218.41,
+            "l": 314.73,
+            "h": 175.3
+          },
+          "store": {
+            "x": 24.46,
+            "y": 166.4,
+            "l": 362.26,
+            "h": 25.36
+          },
+          "panneau": {
+            "x": 26.05,
+            "y": 400.49,
+            "l": 359.9,
+            "h": 70.33
+          }
+        },
+        "animes": {
+          "image": {
+            "x": 462.67,
+            "y": 265.91,
+            "l": 314.73,
+            "h": 175.3
+          },
+          "store": {
+            "x": 434.33,
+            "y": 216.08,
+            "l": 362.26,
+            "h": 25.36
+          },
+          "panneau": {
+            "x": 435.59,
+            "y": 450.13,
+            "l": 359.9,
+            "h": 70.33
+          }
+        },
+        "dessins-animes": {
+          "image": {
+            "x": 70.74,
+            "y": 555.9,
+            "l": 314.73,
+            "h": 175.3
+          },
+          "store": {
+            "x": 24.46,
+            "y": 519.35,
+            "l": 362.26,
+            "h": 25.36
+          },
+          "panneau": {
+            "x": 26.05,
+            "y": 747.98,
+            "l": 359.9,
+            "h": 70.33
+          }
+        },
+        "films": {
+          "image": {
+            "x": 862.52,
+            "y": 236.22,
+            "l": 510.7,
+            "h": 285.53
+          },
+          "store": {
+            "x": 852.48,
+            "y": 180.31,
+            "l": 567.2,
+            "h": 28.4
+          },
+          "panneau": {
+            "x": 853.41,
+            "y": 529.12,
+            "l": 564.68,
+            "h": 78.6
+          }
+        },
+        "spectacles": {
+          "image": {
+            "x": 462.67,
+            "y": 607.37,
+            "l": 314.73,
+            "h": 175.3
+          },
+          "store": {
+            "x": 434.33,
+            "y": 573.17,
+            "l": 362.26,
+            "h": 25.36
+          },
+          "panneau": {
+            "x": 435.59,
+            "y": 801.76,
+            "l": 359.9,
+            "h": 70.33
+          }
+        }
+      },
+      "horizon": {
+        "haut": 78,
+        "milieu": 102,
+        "toit": 128
+      },
+      "fixes": {
+        "jour": "facade-bureau-jour.webp?v=69efe492",
+        "nuit": "facade-bureau-nuit.webp?v=263b0991"
+      }
+    },
+    "pres": {
+      "l": 1440,
+      "h": 900,
+      "margeX": 200,
+      "margeHaut": 20,
+      "margeBas": 160,
+      "fond": {
+        "taille": [
+          2484,
+          1458
+        ],
+        "couleurs": "pres-bureau-fond.webp?v=fcdb9b58",
+        "alpha": "pres-bureau-alpha.webp?v=a19589bd"
+      },
+      "lumieres": [
+        {
+          "taille": [
+            2484,
+            1458
+          ],
+          "canaux": [
+            {
+              "nom": "tv",
+              "gain": 1.9209,
+              "fichier": "pres-bureau-tv.webp?v=abff0364"
+            },
+            {
+              "nom": "ciel",
+              "gain": 0.2812,
+              "fichier": "pres-bureau-ciel.webp?v=8fb859ce"
+            },
+            {
+              "nom": "lampes",
+              "gain": 0.1242,
+              "fichier": "pres-bureau-lampes.webp?v=d881f6ac"
+            }
+          ]
+        }
+      ],
+      "image": {
+        "x": 86.07,
+        "y": 92.84,
+        "l": 812.46,
+        "h": 455.21
+      },
+      "volet": {
+        "x": 968.0,
+        "y": 70.0,
+        "l": 408.0,
+        "h": 496.0
+      },
+      "corde": {
+        "x": 26.0,
+        "y": 604.0,
+        "l": 1388.0,
+        "h": 296.0
+      }
+    }
+  },
+  "telephone": {
+    "facade": {
+      "l": 390,
+      "h": 844,
+      "margeX": 30,
+      "margeHaut": 10,
+      "margeBas": 260,
+      "fond": {
+        "taille": [
+          1080,
+          2673
+        ],
+        "couleurs": "facade-telephone-fond.webp?v=d974d529",
+        "alpha": "facade-telephone-alpha.webp?v=34cb0904"
+      },
+      "lumieres": [
+        {
+          "taille": [
+            1080,
+            2673
+          ],
+          "canaux": [
+            {
+              "nom": "ciel",
+              "gain": 0.3024,
+              "fichier": "facade-telephone-ciel.webp?v=94d09428"
+            },
+            {
+              "nom": "soleil",
+              "gain": 0.4277,
+              "fichier": "facade-telephone-soleil.webp?v=cf0d1b60"
+            }
+          ]
+        },
+        {
+          "taille": [
+            540,
+            1336
+          ],
+          "canaux": [
+            {
+              "nom": "series",
+              "gain": 3.5642,
+              "fichier": "facade-telephone-series.webp?v=d4f4ef14"
+            },
+            {
+              "nom": "animes",
+              "gain": 3.5284,
+              "fichier": "facade-telephone-animes.webp?v=6752d327"
+            },
+            {
+              "nom": "dessins-animes",
+              "gain": 1.389,
+              "fichier": "facade-telephone-dessins-animes.webp?v=e544bf6a"
+            },
+            {
+              "nom": "films",
+              "gain": 4.0097,
+              "fichier": "facade-telephone-films.webp?v=aab8f6a9"
+            }
+          ]
+        },
+        {
+          "taille": [
+            540,
+            1336
+          ],
+          "canaux": [
+            {
+              "nom": "spectacles",
+              "gain": 3.5568,
+              "fichier": "facade-telephone-spectacles.webp?v=aa2f7396"
+            },
+            {
+              "nom": "lampes",
+              "gain": 3.0767,
+              "fichier": "facade-telephone-lampes.webp?v=26be4e52"
+            }
+          ]
+        }
+      ],
+      "fenetres": {
+        "series": {
+          "image": {
+            "x": 21.16,
+            "y": 476.56,
+            "l": 157.82,
+            "h": 87.74
+          },
+          "store": {
+            "x": 2.54,
+            "y": 450.76,
+            "l": 185.61,
+            "h": 17.34
+          },
+          "panneau": {
+            "x": 3.33,
+            "y": 573.84,
+            "l": 184.2,
+            "h": 58.08
+          }
+        },
+        "animes": {
+          "image": {
+            "x": 211.02,
+            "y": 476.56,
+            "l": 157.82,
+            "h": 87.74
+          },
+          "store": {
+            "x": 201.85,
+            "y": 450.76,
+            "l": 185.61,
+            "h": 17.34
+          },
+          "panneau": {
+            "x": 202.47,
+            "y": 573.84,
+            "l": 184.2,
+            "h": 58.08
+          }
+        },
+        "dessins-animes": {
+          "image": {
+            "x": 21.16,
+            "y": 682.25,
+            "l": 157.82,
+            "h": 87.74
+          },
+          "store": {
+            "x": 2.54,
+            "y": 666.68,
+            "l": 185.61,
+            "h": 17.34
+          },
+          "panneau": {
+            "x": 3.33,
+            "y": 789.57,
+            "l": 184.2,
+            "h": 58.08
+          }
+        },
+        "films": {
+          "image": {
+            "x": 21.16,
+            "y": 164.08,
+            "l": 347.69,
+            "h": 194.54
+          },
+          "store": {
+            "x": 2.54,
+            "y": 122.74,
+            "l": 384.91,
+            "h": 17.34
+          },
+          "panneau": {
+            "x": 3.33,
+            "y": 361.22,
+            "l": 383.34,
+            "h": 58.08
+          }
+        },
+        "spectacles": {
+          "image": {
+            "x": 211.02,
+            "y": 682.25,
+            "l": 157.82,
+            "h": 87.74
+          },
+          "store": {
+            "x": 201.85,
+            "y": 666.68,
+            "l": 185.61,
+            "h": 17.34
+          },
+          "panneau": {
+            "x": 202.47,
+            "y": 789.57,
+            "l": 184.2,
+            "h": 58.08
+          }
+        }
+      },
+      "horizon": {
+        "haut": 34,
+        "milieu": 70,
+        "toit": 108
+      },
+      "fixes": {
+        "jour": "facade-telephone-jour.webp?v=7bfd02e1",
+        "nuit": "facade-telephone-nuit.webp?v=3d67bb3e"
+      }
+    },
+    "pres": {
+      "l": 390,
+      "h": 844,
+      "margeX": 30,
+      "margeHaut": 10,
+      "margeBas": 160,
+      "fond": {
+        "taille": [
+          1080,
+          2433
+        ],
+        "couleurs": "pres-telephone-fond.webp?v=71c30858",
+        "alpha": "pres-telephone-alpha.webp?v=e46377a7"
+      },
+      "lumieres": [
+        {
+          "taille": [
+            1080,
+            2433
+          ],
+          "canaux": [
+            {
+              "nom": "tv",
+              "gain": 1.8175,
+              "fichier": "pres-telephone-tv.webp?v=99df2b2e"
+            },
+            {
+              "nom": "ciel",
+              "gain": 0.2853,
+              "fichier": "pres-telephone-ciel.webp?v=ef9f9cbb"
+            },
+            {
+              "nom": "lampes",
+              "gain": 0.1213,
+              "fichier": "pres-telephone-lampes.webp?v=ffbd5489"
+            }
+          ]
+        }
+      ],
+      "image": {
+        "x": 0.0,
+        "y": 86.0,
+        "l": 390.0,
+        "h": 219.38
+      },
+      "volet": {
+        "x": 0.0,
+        "y": 334.0,
+        "l": 390.0,
+        "h": 256.0
+      },
+      "corde": {
+        "x": -10.0,
+        "y": 640.0,
+        "l": 410.0,
+        "h": 204.0
+      }
+    }
+  }
+}

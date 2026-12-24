@@ -1,0 +1,51 @@
+/// Les images fixes : une par chaîne toutes les dix secondes, prises là où en est le direct. Seulement
+/// si quelqu'un a la page ouverte.
+namespace antenne
+
+/// Cinq chaînes en dix secondes, chacune son tour.
+priv const PAS_MS: i64 = 2_000
+priv const EFFACER_APRES_MS: i64 = 60_000
+
+/// Le temps de repos après une prise de `dure_ms`. On ne passe jamais plus de la moitié du temps dans
+/// ffmpeg, même s'il devient lent.
+pub fn repos(dure_ms: i64, premier_tour: bool) -> i64 {
+    if premier_tour { return std.num.max(dure_ms, 100) }
+    std.num.max(PAS_MS - dure_ms, dure_ms)
+}
+
+/// `films-1735000000000.webp` → l'heure de la prise.
+pub fn heure_du_nom(nom: str) -> Option<i64> {
+    if !nom.ends_with(".webp") { return .None }
+    let morceaux = nom.split("-")
+    if morceaux.len() < 2 { return .None }
+    let fin = morceaux[morceaux.len() - 1]
+    if fin.len() < 6 { return .None }
+    try std.num.parse_i64(fin[0..fin.len() - 5])
+}
+
+/// Efface les images trop vieilles, et tout ce qui n'a pas la forme attendue.
+pub fn effacer_les_vieilles(l: Lieux, t: i64) needs { std.sys.Fs } {
+    let dossier = "${l.cache}/fixes"
+    for f in std.sys.Fs.list(dossier) ?? [] {
+        if t - (heure_du_nom(f.name) ?? 0) > EFFACER_APRES_MS { std.sys.Fs.remove("$dossier/${f.name}") ?? () }
+    }
+}
+
+/// Photographie une chaîne. Une chaîne sans programme ou dont on ne connaît pas les pistes attend son
+/// tour suivant.
+pub fn photographier_chaine(chaine: str, l: Lieux) needs { Etat, Atelier, std.sys.Clock, std.sys.Stdio } {
+    let t = depot.maintenant_ms()
+    let .Some(p) = Etat.programme(chaine, .None, t) else { return }
+    let lue: Option<video.Source> = try std.json.decode<video.Source>(p.brut.source ?? "")
+    let .Some(s) = lue else { return }
+    let position = std.num.max(std.num.min(t - p.vu.debut_ms, s.duree_ms - 1_000), 0)
+    let nom = "$chaine-$t"
+    let prise = Atelier.image_fixe(s, position, "${l.cache}/fixes", nom) catch {
+        r => {
+            // À l'arrêt, ffmpeg est interrompu : ce n'est pas une panne.
+            if !std.tasks.scope_cancelled() { dire("image fixe ratée : $chaine, « ${p.vu.titre} », ${dire_refus(r)}") }
+            return
+        },
+    }
+    Etat.poser_fixe(chaine, p.vu.seq, Fixe { url: "/fixes/$nom.webp", prise_ms: t, couleur: [prise.rouge, prise.vert, prise.bleu] })
+}

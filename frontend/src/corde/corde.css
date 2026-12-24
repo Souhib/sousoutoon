@@ -1,0 +1,164 @@
+/* La corde du temps. Tout est en em : la taille suit celle des commandes. */
+.corde {
+  position: relative;
+  height: 8.7em;
+  touch-action: none;
+  cursor: pointer;
+}
+.brin {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+.brin .ombre {
+  stroke: #0008;
+  stroke-width: 7;
+  transform: translateY(2.5px);
+}
+.brin .ame,
+.brin .tors {
+  stroke-width: 6.5;
+}
+.vu .ame {
+  stroke: #e9dabb;
+}
+.retard .ame {
+  stroke: var(--ampoule);
+}
+.avenir .ame {
+  stroke: #9b8f7c;
+}
+.poulie {
+  position: absolute;
+  top: 1.15em;
+  width: 2.5em;
+  height: 3.1em;
+  background: url("../decor/poulie.webp") center / contain no-repeat;
+  filter: drop-shadow(0 2px 3px #0009);
+  pointer-events: none;
+}
+.poulie.g {
+  left: -1.25em;
+}
+.poulie.d {
+  right: -1.25em;
+}
+.bout {
+  position: absolute;
+  top: 4.55em;
+  font-size: max(16px, 1.15em);
+  color: var(--chaux-2);
+  white-space: nowrap;
+  transition: opacity 0.2s;
+}
+.bout.g {
+  left: 0;
+}
+.bout.d {
+  right: 0;
+}
+.repere {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+}
+.repere .dit {
+  position: absolute;
+  left: 0;
+  white-space: nowrap;
+  font-size: max(16px, 1.15em);
+  font-weight: 600;
+  transform: translateX(-50%);
+  transition: opacity 0.12s;
+}
+.dit.cache {
+  opacity: 0;
+}
+.moi {
+  z-index: 2;
+}
+.moi .pince {
+  position: absolute;
+  left: -0.55em;
+  top: -3.35em;
+  width: 1.1em;
+  height: 4.2em;
+  background: url("../decor/pince.webp") center / contain no-repeat;
+  filter: drop-shadow(0 2px 2px #0008);
+}
+.moi .prise {
+  position: absolute;
+  left: -1.7em;
+  top: -3.4em;
+  width: 3.4em;
+  height: 4.7em;
+  cursor: grab;
+  border-radius: 4px;
+}
+.moi .prise:active {
+  cursor: grabbing;
+}
+.moi .prise:focus {
+  outline: none;
+}
+.moi .prise:focus-visible {
+  outline: 3px solid var(--chaux);
+  outline-offset: 2px;
+}
+.moi .dit {
+  bottom: 3.4em;
+  pointer-events: none;
+}
+.moi[data-cote="g"] .dit {
+  transform: none;
+}
+.moi[data-cote="d"] .dit {
+  transform: translateX(-100%);
+}
+.repere.direct {
+  color: var(--ampoule);
+  pointer-events: none;
+}
+.repere.direct .ampoule {
+  position: absolute;
+  left: -1.5em;
+  top: 0.1em;
+  width: 3em;
+  height: 4.4em;
+  overflow: visible;
+}
+.repere.direct .dit {
+  top: 3.7em;
+  max-width: min(26em, 100vw - 3em);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.repere.direct[data-cote="g"] .dit {
+  transform: translateX(-0.5em);
+}
+.repere.direct[data-cote="d"] .dit {
+  transform: translateX(calc(-100% + 0.5em));
+}
+/* La bulle flotte à la hauteur de l'étiquette de la pince, qu'elle remplace quand elle la touche. */
+.bulle {
+  position: absolute;
+  left: 0;
+  top: -2.55em;
+  z-index: 3;
+  padding: 0.2em 0.6em 0.1em;
+  border-radius: 3px;
+  background: var(--chaux);
+  color: var(--encre);
+  font-size: max(16px, 1.1em);
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+}

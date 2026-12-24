@@ -1,0 +1,242 @@
+/// Les passes et les séances : des structures et des règles, sans disque ni horloge.
+///
+/// Une passe est un ffmpeg qui lit un programme et range ses morceaux dans un dossier ; toutes les
+/// séances qui veulent la même chose la suivent. Une séance est quelqu'un qui regarde.
+namespace video
+
+/// Un fichier écrit par ffmpeg : son numéro, l'instant de sa première image, la place de son contenu.
+@derive(Copy, Eq, Show)
+struct Morceau { numero: u64, ms: i64, corps: u64 }
+
+/// `Finie` et `Morte` : ffmpeg est parti seul, bien ou mal. `Arretee` : on l'a tué, et son dernier
+/// fichier est peut-être tronqué.
+@derive(Copy, Eq, Show)
+enum Allure { Depart, Vive, Finie, Morte, Arretee }
+
+struct Passe {
+    id: u64,
+    plan: Plan,
+    /// Segment par lequel elle commence.
+    premier: u64,
+    allure: Allure = .Depart,
+    /// 0 : pas encore, ou plus, de processus.
+    pid: i32 = 0,
+    sortie: Option<Fin> = .None,
+    suspendue: bool = false,
+    horloge: Option<Horloge> = .None,
+    /// Prochain fichier à découvrir.
+    suivant: u64,
+    morceaux: Vec<Morceau> = [],
+    fusions: Vec<u64> = [],
+    utilisee: u64,
+    /// Arrêtée parce que ses segments étaient vides : le disque est plein.
+    a_sec: bool = false,
+}
+
+struct Seance {
+    jeton: str,
+    personne: str,
+    chaine: str,
+    plan: Plan,
+    passe: Option<u64> = .None,
+    /// Dernier segment demandé, et le numéro d'ordre de cette demande.
+    segment: u64,
+    ordre: u64 = 0,
+    /// Dernier segment rendu.
+    servi: Option<u64> = .None,
+    position_ms: i64,
+    en_pause: bool = false,
+    /// Dernier signe de vie, et dernière demande de segment.
+    vue: u64,
+    demande: u64,
+}
+
+@derive(Copy)
+struct Mourant { pid: i32, depuis: u64 }
+
+/// Un index déjà lu. `.None` : le fichier n'en a pas.
+struct IndexLu { chemin: str, index: Option<Index>, depuis: u64 }
+
+struct Etat {
+    seances: Vec<Seance>,
+    passes: Vec<Passe>,
+    mourants: Vec<Mourant>,
+    /// Fichiers que la copie n'a pas su servir, et jusqu'à quand s'en souvenir.
+    sans_copie: Map<str, u64>,
+    /// Fin réelle des programmes dont l'image s'arrête avant la durée annoncée.
+    fins_ms: Map<str, i64>,
+    index: Vec<IndexLu>,
+    /// Lectures d'index en cours.
+    lectures: u64,
+    prochaine: u64,
+    partie: bool,
+}
+
+/// Écart admis entre l'instant annoncé d'une image clé et le vrai.
+const MARGE_MS: i64 = 60
+const AVANCE_MAX_MS: i64 = 90_000
+const AVANCE_MIN_MS: i64 = 45_000
+const RECUL_MS: i64 = 300_000
+const REPLIS_MAX: u64 = 3
+const REPLIS_MAX_PARTIE: u64 = 1
+const HDR_MAX: u64 = 1
+/// Celle qu'on regarde, et celle qu'un autre geste vient d'abandonner.
+const SIENNES_MAX: u64 = 2
+/// Une copie ne coûte presque rien, mais chacune garde un processus et 110 Mio.
+const COPIES_MAX: u64 = 12
+
+fn vivante(p: Passe) -> bool { p.allure == .Depart || p.allure == .Vive }
+
+/// Tout ce que la passe produira est là, et rien n'est tronqué.
+fn close(p: Passe) -> bool { p.allure == .Finie || p.allure == .Morte }
+
+/// Les morceaux `a..b` qui font le segment `n`.
+fn morceaux_de(p: Passe, n: u64) -> (u64, u64) {
+    let debut = if n == 0 { 0 - MARGE_MS } else { borne(p.plan.bornes, n) - MARGE_MS }
+    let dernier = n + 1 >= nombre(p.plan.bornes)
+    let fin = borne(p.plan.bornes, n + 1) - MARGE_MS
+    let a: u64 = 0
+    while a < p.morceaux.len() && n > 0 && p.morceaux[a].ms < debut { a += 1 }
+    let b = a
+    while b < p.morceaux.len() && (dernier || p.morceaux[b].ms < fin) { b += 1 }
+    (a, b)
+}
+
+/// Le segment `n` est-il entier ? En copie, il ne l'est que si le suivant a commencé.
+fn pret(p: Passe, n: u64) -> bool {
+    let (a, b) = morceaux_de(p, n)
+    if a >= b { return false }
+    let retard = if n == 0 { PAS_COPIE_MS } else { MARGE_MS }
+    // Une passe qui commence au milieu du segment n'en a pas le début.
+    if p.morceaux[a].ms > borne(p.plan.bornes, n) + retard { return false }
+    close(p) || b < p.morceaux.len() || (!p.plan.copie && n + 1 < nombre(p.plan.bornes))
+}
+
+/// Le segment que la passe est en train de produire.
+fn tete(p: Passe) -> u64 {
+    if p.morceaux.is_empty() { return p.premier }
+    segment_a(p.plan.bornes, p.morceaux[p.morceaux.len() - 1].ms + MARGE_MS)
+}
+
+/// La passe va-t-elle produire ce segment tout de suite ? Plus loin, une passe neuve est plus rapide.
+fn bientot(p: Passe, n: u64) -> bool { vivante(p) && n >= p.premier && n >= tete(p) && n <= tete(p) + 1 }
+
+fn seance_de(e: Etat, jeton: str) -> Option<u64> {
+    for i in 0..e.seances.len() { if e.seances[i].jeton == jeton { return .Some(i) } }
+    .None
+}
+
+fn passe_de(e: Etat, id: Option<u64>) -> Option<u64> {
+    let .Some(voulu) = id else { return .None }
+    for i in 0..e.passes.len() { if e.passes[i].id == voulu { return .Some(i) } }
+    .None
+}
+
+fn suivie(e: Etat, id: u64) -> bool {
+    for s in e.seances { if s.passe == .Some(id) { return true } }
+    false
+}
+
+/// Une demande que la séance a dépassée peut-elle encore attendre ? Un lecteur en demande parfois
+/// plusieurs à la fois ; mais après un saut, l'ancienne n'intéresse plus personne.
+fn vaut_l_attente(p: Passe, n: u64) -> bool { vivante(p) && n >= p.premier && n <= tete(p) + 6 }
+
+/// Le segment par lequel commence une passe lancée pour servir `n`. Qui a déjà le précédent continue sa
+/// lecture (pause, passe partie en panne) : une copie reprend un segment plus tôt. ffmpeg coupe le son là où
+/// l'image clé arrive dans le fichier, un dixième de seconde avant qu'elle ne s'affiche ; une passe qui
+/// commencerait juste à `n` n'aurait pas ce dixième, et daterait mal les images d'avant la clé. Une conversion a
+/// son élan, et coupe au même endroit d'où qu'elle parte.
+fn depart_de_passe(s: Seance, n: u64) -> u64 { if s.plan.copie && n > 0 && s.servi == .Some(n - 1) { n - 1 } else { n } }
+
+/// Quelle passe servira le segment `n` à cette séance : la sienne, sinon une autre qui avance, sinon
+/// une morte qui l'a encore sur le disque. Pas une copie qui commence juste à `n` si la séance continue sa
+/// lecture : voir `depart_de_passe`.
+fn passe_pour(e: Etat, s: Seance, n: u64) -> Option<u64> {
+    if passe_de(e, s.passe) is .Some(i) { if pret(e.passes[i], n) || bientot(e.passes[i], n) { return .Some(i) } }
+    let morte: Option<u64> = .None
+    for i in 0..e.passes.len() {
+        if e.passes[i].plan.cle != s.plan.cle { continue }
+        if e.passes[i].premier == n && depart_de_passe(s, n) != n { continue }
+        if vivante(e.passes[i]) && (pret(e.passes[i], n) || bientot(e.passes[i], n)) { return .Some(i) }
+        if pret(e.passes[i], n) { morte = .Some(i) }
+    }
+    morte
+}
+
+/// Y a-t-il une passe allée jusqu'au bout sans atteindre le segment `n` ? Alors le programme finit là.
+fn fin_reelle(e: Etat, plan: Plan, n: u64) -> Option<i64> {
+    for p in e.passes {
+        if p.plan.cle != plan.cle || p.allure != .Finie { continue }
+        if p.morceaux.is_empty() {
+            if n >= p.premier { return .Some(borne(plan.bornes, p.premier)) }
+        } else {
+            if n > tete(p) { return .Some(borne(plan.bornes, tete(p) + 1)) }
+        }
+    }
+    .None
+}
+
+/// Quelqu'un d'autre que `personne` suit-il cette passe ?
+priv fn suivie_par_un_autre(e: Etat, id: u64, personne: str) -> bool {
+    for s in e.seances { if s.passe == .Some(id) && s.personne != personne { return true } }
+    false
+}
+
+/// Le nombre de passes en cours permet-il d'en ouvrir une pour cette séance ? Personne ne se bloque
+/// soi-même : qui saute, change de langue ou de programme garde son ancienne passe à l'écran jusqu'à
+/// l'image de la nouvelle. Les siennes ne comptent donc pas, tant qu'il n'y en a pas plus de `SIENNES_MAX`.
+fn place_libre(e: Etat, s: Seance) -> bool {
+    let copies: u64 = 0
+    let replis: u64 = 0
+    let hdr: u64 = 0
+    let siennes: u64 = 0
+    for p in e.passes {
+        if !vivante(p) { continue }
+        if !suivie_par_un_autre(e, p.id, s.personne) {
+            if !p.plan.copie { siennes += 1 }
+            continue
+        }
+        if p.plan.copie { copies += 1 } else {
+            replis += 1
+            if est_hdr(p.plan) { hdr += 1 }
+        }
+    }
+    if s.plan.copie { return copies < COPIES_MAX }
+    if siennes > SIENNES_MAX || replis >= (if e.partie { REPLIS_MAX_PARTIE } else { REPLIS_MAX }) { return false }
+    !est_hdr(s.plan) || (!e.partie && hdr < HDR_MAX)
+}
+
+/// Où en sont les spectateurs d'une passe : le début du dernier segment demandé par le plus avancé, et
+/// l'instant du plus en retard.
+fn suivis_ms(e: Etat, p: Passe) -> Option<(i64, i64)> {
+    let r: Option<(i64, i64)> = .None
+    for s in e.seances {
+        if s.passe != .Some(p.id) { continue }
+        let t = borne(p.plan.bornes, s.segment)
+        let bas = std.num.min(t, s.position_ms)
+        r = match r { .Some((a, b)) => .Some((std.num.max(a, t), std.num.min(b, bas))), .None => .Some((t, bas)) }
+    }
+    r
+}
+
+fn avance_ms(p: Passe, vu_ms: i64) -> i64 {
+    if p.morceaux.is_empty() { 0 } else { p.morceaux[p.morceaux.len() - 1].ms - vu_ms }
+}
+
+/// Retire les morceaux d'avant `limite_ms` et rend les noms des fichiers à effacer. Le dernier reste
+/// toujours : c'est lui qui dit où en est la passe.
+fn oublier_avant(mut p: Passe, limite_ms: i64) -> Vec<str> {
+    let noms: Vec<str> = []
+    let n: u64 = 0
+    while n + 1 < p.morceaux.len() && p.morceaux[n + 1].ms <= limite_ms { n += 1 }
+    if n == 0 { return noms }
+    let ext = extension(p.plan)
+    for i in 0..n { noms.push("p${p.id}/${p.morceaux[i].numero}.$ext") }
+    p.morceaux = p.morceaux.slice(n, p.morceaux.len())
+    let gardees: Vec<u64> = []
+    for s in p.fusions { if borne(p.plan.bornes, s + 1) <= limite_ms { noms.push("p${p.id}/s$s.$ext") } else { gardees.push(s) } }
+    p.fusions = gardees
+    noms
+}
+
+fn extension(plan: Plan) -> str { if plan.copie { "mp4" } else { "ts" } }

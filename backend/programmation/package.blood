@@ -1,0 +1,8 @@
+/// Tirage au sort et grille des chaînes. Logique pure : ni horloge, ni hasard, ni base. Tout arrive en paramètre, donc
+/// tout se rejoue en test. `caps: []` empêche ce paquet de prendre lui-même un service ; il pourrait encore en demander un à
+/// qui l'appelle, mais ses signatures le diraient, par `needs`. Aucune n'en a.
+Package {
+    name: "programmation"
+    caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

@@ -1,0 +1,837 @@
+/// La régie : ouvre les séances, partage les passes, attend les segments, fait le ménage.
+///
+/// Un seul verrou protège l'état, tenu le temps de quelques comparaisons et d'un signal. Le disque, les
+/// lancements et les attentes se font toujours sans lui : un ouvrier qui attend ne retient personne.
+namespace video
+
+priv const SECONDE: u64 = 1_000_000_000
+/// Un ffmpeg sain rend son premier segment copié en moins de 0,8 s.
+priv const DELAI_COPIE: u64 = 4_000_000_000
+priv const DELAI_REPLI: u64 = 15_000_000_000
+/// Plus court que la patience de Caddy et des navigateurs.
+priv const DELAI_SEGMENT: u64 = 9_000_000_000
+priv const SANS_VIE: u64 = 60_000_000_000
+priv const PAUSE: u64 = 25_000_000_000
+priv const SEANCE_MAX: u64 = 1_800_000_000_000
+/// Fichiers d'une passe arrêtée : on peut encore y revenir pendant ce temps.
+priv const GARDE: u64 = 60_000_000_000
+/// Combien de temps se passer de la copie d'un fichier qu'elle n'a pas su servir ; et si c'est le disque.
+priv const SANS_COPIE: u64 = 3_600_000_000_000
+priv const SANS_COPIE_DISQUE: u64 = 60_000_000_000
+/// Un programme se rouvre cent fois dans l'heure : son index est lu une fois.
+priv const GARDE_INDEX: u64 = 600_000_000_000
+priv const INDEX_MAX: u64 = 64
+/// Un NAS figé retient chaque lecture une minute : au-delà de six, on refuse plutôt que d'y perdre tous
+/// les ouvriers du site.
+priv const LECTURES_MAX: u64 = 6
+priv const DELAI_LECTURE: u64 = 3_000_000_000
+priv const DELAI_TERM: u64 = 5_000_000_000
+priv const JOURNAL_MAX: u64 = 65_536
+priv const POSITION_MAX: i64 = 5_184_000_000
+
+/// Ce qu'il faut faire pour servir un segment, décidé sous le verrou et fait dehors.
+enum Suite {
+    Pret { passe: u64, morceaux: Vec<Morceau>, fusionnee: bool, essai: u64 },
+    Attendre { passe: u64 },
+    Lancer { passe: u64 },
+    Complet,
+    Perdue,
+    /// Le programme s'arrête avant ce segment.
+    Fini,
+    /// La passe lancée pour nous n'a rien donné.
+    Ratee { passe: u64 },
+    /// La séance est partie ailleurs depuis.
+    Depassee,
+}
+
+/// Pourquoi un segment n'est pas venu. `Rate` : ffmpeg a renoncé, c'est le fichier. `Lent` : il attend, ou
+/// n'a pas pu lire, c'est le disque ; le même essai réussira peut-être dans une minute.
+enum Souci { Complet, Perdue, Fini, Depassee, Rate { detail: str }, Lent { detail: str } }
+
+/// Ce qu'on sait d'une passe avant d'aller voir son dossier. `cles_ms` : en copie, les prochaines images clés.
+struct Vue { copie: bool, suivant: u64, horloge: Option<Horloge> = .None, sortie: Option<Fin> = .None, cles_ms: Vec<i64> = [] }
+
+/// Ce qu'on lit d'un dossier en une fois : une borne, pour rendre la main même si ffmpeg écrit plus vite.
+const LUS_MAX: u64 = 500
+
+struct Menage { effacer: Vec<str>, journaux: Vec<str> }
+
+priv fn etat_neuf() -> std.sync.Mutex<Etat> {
+    std.sync.Mutex.new(Etat {
+        seances: [], passes: [], mourants: [], sans_copie: Map.new(), fins_ms: Map.new(), index: [], lectures: 0, prochaine: 1, partie: false,
+    })
+}
+
+pub layer Regie.Vivante(racine: str): Regie needs { Processus, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let etat: std.sync.Mutex<Etat> = etat_neuf()
+    fn ouvrir(d: Demande) -> Ouverte fails { Refus } { ouvrir_seance(etat, racine, d)? }
+    fn liste(jeton: str, personne: str) -> str fails { Refus } { rendre_liste(etat, jeton, personne)? }
+    fn fichier(jeton: str, personne: str, nom: str) -> str fails { Refus } { rendre_fichier(etat, racine, jeton, personne, nom)? }
+    fn vie(jeton: str, personne: str, position_ms: i64, en_pause: bool) fails { Refus } {
+        noter_vie(etat, jeton, personne, position_ms, en_pause)?
+    }
+    fn fin(jeton: str, personne: str) { finir(etat, jeton, .Some(personne.clone())) }
+    fn spectateurs() -> Map<str, u64> { compter(etat) }
+    fn partie_en_cours(oui: bool) { etat.with { mut e => e.partie = oui } }
+    fn menage() { faire_menage(etat, racine) }
+    fn arreter() { tout_arreter(etat, racine) }
+}
+
+// --- Passes -----------------------------------------------------------------
+
+/// Demande la fin d'une passe. Le reste se règle au ménage : on n'attend jamais un ffmpeg.
+priv fn arreter_passe(mut e: Etat, i: u64, maintenant: u64) needs { Processus } {
+    if !vivante(e.passes[i]) { return }
+    let pid = e.passes[i].pid
+    e.passes[i].allure = .Arretee
+    e.passes[i].pid = 0
+    e.passes[i].utilisee = maintenant
+    if pid == 0 { return }
+    Processus.signaler(pid, SIGTERM)
+    // Un processus suspendu n'entend rien d'autre que SIGKILL.
+    Processus.signaler(pid, SIGCONT)
+    e.mourants.push(Mourant { pid, depuis: maintenant })
+}
+
+/// La séance quitte sa passe, qui s'arrête si plus personne ne la suit : la carte est rendue aussitôt.
+priv fn quitter(mut e: Etat, i: u64, maintenant: u64) needs { Processus } {
+    let .Some(id) = e.seances[i].passe else { return }
+    e.seances[i].passe = .None
+    if suivie(e, id) { return }
+    if passe_de(e, .Some(id)) is .Some(p) { arreter_passe(mut e, p, maintenant) }
+}
+
+priv fn suivre(mut e: Etat, i: u64, id: u64, maintenant: u64) needs { Processus } {
+    if e.seances[i].passe == .Some(id) { return }
+    quitter(mut e, i, maintenant)
+    e.seances[i].passe = .Some(id)
+}
+
+/// Décide quoi faire pour le segment `n`. `ordre` : le rang de cette demande ; seule la plus récente d'une
+/// séance choisit sa passe, sinon une demande abandonnée après un saut tuerait la passe de la suivante.
+/// `lancee` : la passe déjà lancée pour cette même demande ; on n'en lance jamais deux, un fichier qui
+/// fait mourir ffmpeg en ferait naître cinquante par seconde.
+priv fn choisir(mut e: Etat, jeton: str, n: u64, ordre: u64, lancee: Option<u64>, maintenant: u64) -> Suite needs { Processus } {
+    let .Some(i) = seance_de(e, jeton) else { return .Perdue }
+    e.seances[i].vue = maintenant
+    e.seances[i].demande = maintenant
+    let meneuse = ordre >= e.seances[i].ordre
+    if meneuse {
+        e.seances[i].ordre = ordre
+        e.seances[i].segment = n
+    }
+    if passe_pour(e, e.seances[i], n) is .Some(p) && (meneuse || pret(e.passes[p], n)) {
+        let id = e.passes[p].id
+        if meneuse { suivre(mut e, i, id, maintenant) }
+        e.passes[p].utilisee = maintenant
+        if e.passes[p].suspendue && avance_ms(e.passes[p], borne(e.passes[p].plan.bornes, n)) < AVANCE_MIN_MS {
+            Processus.signaler(e.passes[p].pid, SIGCONT)
+            e.passes[p].suspendue = false
+        }
+        if !pret(e.passes[p], n) { return .Attendre(id) }
+        let (a, b) = morceaux_de(e.passes[p], n)
+        e.prochaine += 1
+        e.seances[i].servi = .Some(n)
+        return .Pret {
+            passe: id, morceaux: e.passes[p].morceaux.slice(a, b), fusionnee: e.passes[p].fusions.contains(n), essai: e.prochaine,
+        }
+    }
+    if !meneuse {
+        if passe_de(e, e.seances[i].passe) is .Some(p) && vaut_l_attente(e.passes[p], n) { return .Attendre(e.passes[p].id) }
+        return .Depassee
+    }
+    if fin_reelle(e, e.seances[i].plan, n) is .Some(ms) {
+        if e.fins_ms.len() >= 1000 { e.fins_ms.clear() }
+        e.fins_ms.insert(e.seances[i].plan.source.item.clone(), ms)
+        return .Fini
+    }
+    if lancee is .Some(id) { return .Ratee(id) }
+    if !place_libre(e, e.seances[i]) { return .Complet }
+    let id = e.prochaine
+    e.prochaine += 1
+    let plan = e.seances[i].plan.clone()
+    let premier = depart_de_passe(e.seances[i], n)
+    let suivant = if plan.copie { 0 } else { premier }
+    e.passes.push(Passe { id, plan, premier, suivant, utilisee: maintenant })
+    suivre(mut e, i, id, maintenant)
+    .Lancer(id)
+}
+
+priv fn creer_dossier(chemin: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir_mode(chemin, 0o700) catch {
+        std.sys.IoError { kind, path } => if !(kind is .Exists) { fail std.sys.IoError { kind, path } },
+    }
+}
+
+/// Vrai si le chemin n'existe plus.
+fn effacer(chemin: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove_tree(chemin)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Prépare le dossier et lance ffmpeg pour une passe déjà inscrite.
+priv fn lancer_passe(etat: std.sync.Mutex<Etat>, racine: str, id: u64) needs { Processus, std.sys.Fs, std.sys.Clock } fails { Souci } {
+    let vue = etat.with { e =>
+        match passe_de(e, .Some(id)) { .Some(p) => Option.Some((e.passes[p].plan.clone(), e.passes[p].premier)), .None => Option.None }
+    }
+    let .Some((plan, premier)) = vue else { fail Souci.Perdue }
+    let dossier = "$racine/p$id"
+    let lance = try {
+        let args = commande_passe(plan, premier, dossier)?
+        creer_dossier(racine)?
+        creer_dossier(dossier)?
+        let pid = Processus.lancer(args, "$dossier/journal")?
+        // Pour retrouver ce ffmpeg si l'application meurt sans l'arrêter.
+        let _ = noter_pid(dossier, pid)
+        pid
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            etat.with { mut e => if passe_de(e, .Some(id)) is .Some(p) { e.passes[p].allure = .Morte } }
+            fail Souci.Rate { detail: "ffmpeg ne se lance pas ($kind)" }
+        },
+        Refus.Illisible { detail } => fail Souci.Rate { detail },
+        _ => fail Souci.Rate { detail: "commande impossible" },
+    }
+    let maintenant = std.sys.Clock.now()
+    let orphelin = etat.with { mut e =>
+        match passe_de(e, .Some(id)) {
+            .Some(p) => {
+                // Tout le monde a pu partir pendant le lancement.
+                let voulue = e.passes[p].allure == .Depart && suivie(e, id)
+                e.passes[p].pid = lance
+                if e.passes[p].allure == .Depart { e.passes[p].allure = .Vive }
+                if !voulue {
+                    e.passes[p].allure = .Vive
+                    arreter_passe(mut e, p, maintenant)
+                }
+                false
+            },
+            .None => true,
+        }
+    }
+    if orphelin { Processus.abandonner(lance) }
+}
+
+priv fn noter_pid(dossier: str, pid: i32) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.write_text("$dossier/pid", "$pid")?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Va voir ce que ffmpeg a écrit de neuf. Rend vrai s'il y a du nouveau.
+priv fn observer(etat: std.sync.Mutex<Etat>, racine: str, id: u64) -> bool needs { Processus, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let vue = etat.with { mut e => regarder(mut e, id) }
+    let .Some(v) = vue else { return false }
+    // Relevé avant de lire le dossier : après la fin de ffmpeg, plus rien ne peut y apparaître.
+    let (horloge, neufs, a_sec) = decouvrir("$racine/p$id", v)
+    // Une lecture coupée par le disque finit « bien » pour ffmpeg : ce n'est pas la fin du programme.
+    if v.sortie == .Some(.Code(0)) && disque_en_panne(lire_journal("$racine/p$id/journal")) { v.sortie = .Some(.Code(1)) }
+    if neufs.is_empty() && v.sortie is .None && !a_sec { return false }
+    let maintenant = std.sys.Clock.now()
+    let arretee = etat.with { mut e =>
+        let .Some(p) = passe_de(e, .Some(id)) else { return false }
+        inscrire(mut e.passes[p], v, horloge, neufs)
+        if !a_sec || e.passes[p].a_sec { return false }
+        e.passes[p].a_sec = true
+        arreter_passe(mut e, p, maintenant)
+        true
+    }
+    // ffmpeg ne se plaint pas, et son journal est sur le même disque : à nous de le dire.
+    if arretee { std.sys.Stdio.eprintln("vidéo : disque plein, la conversion p$id n'écrit plus que des segments vides") }
+    true
+}
+
+priv fn regarder(mut e: Etat, id: u64) -> Option<Vue> needs { Processus } {
+    let .Some(p) = passe_de(e, .Some(id)) else { return .None }
+    if e.passes[p].allure != .Vive { return .None }
+    if e.passes[p].sortie is .None {
+        let fin = Processus.relever(e.passes[p].pid)
+        if !(fin is .Vit) {
+            e.passes[p].sortie = .Some(fin)
+            e.passes[p].pid = 0
+        }
+    }
+    let q = e.passes[p]
+    .Some(Vue { copie: q.plan.copie, suivant: q.suivant, horloge: q.horloge, sortie: q.sortie, cles_ms: cles_a_venir(q) })
+}
+
+/// Les images clés où peuvent commencer les prochains morceaux d'une copie.
+fn cles_a_venir(p: Passe) -> Vec<i64> {
+    if !p.plan.copie { return [] }
+    let ici = if p.morceaux.is_empty() { borne(p.plan.bornes, p.premier) - PAS_COPIE_MS } else { p.morceaux[p.morceaux.len() - 1].ms }
+    let r: Vec<i64> = []
+    for c in p.plan.cles_ms {
+        if c >= ici { r.push(c) }
+        if r.len() > LUS_MAX { break }
+    }
+    r
+}
+
+/// La taille d'un fichier, `.None` s'il n'est pas là.
+priv fn taille(chemin: str) -> Option<u64> needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat(chemin) catch { std.sys.IoError { .. } => return .None }
+    .Some(s.len)
+}
+
+/// Lit les fichiers neufs d'un dossier, dans l'ordre. ffmpeg les renomme une fois finis : un fichier
+/// qui existe est entier. À la fin, vrai si le disque est plein.
+priv fn decouvrir(dossier: str, v: Vue) -> (Option<Horloge>, Vec<Morceau>, bool) needs { std.sys.Fs } {
+    let horloge = v.horloge
+    let neufs: Vec<Morceau> = []
+    let a_sec = false
+    let n = v.suivant
+    for _ in 0..LUS_MAX {
+        let chemin = if v.copie { "$dossier/$n.mp4" } else { "$dossier/$n.ts" }
+        let .Some(octets) = taille(chemin) else { break }
+        if octets == 0 && !v.copie {
+            // Seul et suivi d'une fin sans erreur, il ne dit rien. Suivi d'un autre ou d'une erreur, il veut dire que
+            // plus rien ne s'écrit.
+            a_sec = taille("$dossier/${n + 1}.ts") is .Some(_) || (v.sortie is .Some(fin) && fin != .Code(0))
+            break
+        }
+        let lu = if v.copie { instant_copie(dossier, chemin, v.cles_ms, mut horloge) catch { std.sys.IoError { .. } => break } } else {
+            Instant { ms: 0, corps: 0 }
+        }
+        neufs.push(Morceau { numero: n, ms: lu.ms, corps: lu.corps })
+        n += 1
+    }
+    (horloge, neufs, a_sec)
+}
+
+/// L'instant d'un morceau copié. Un morceau illisible reçoit un instant négatif : il ne sera jamais
+/// servi, le trou se verra, et la séance passera en repli.
+priv fn instant_copie(dossier: str, chemin: str, cles_ms: [i64], mut horloge: Option<Horloge>) -> Instant needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lu: Option<Instant> = try {
+        if horloge is .None { horloge = .Some(lire_init(std.sys.Fs.read("$dossier/init.mp4")?)?) }
+        let .Some(h) = horloge else { fail Abime { detail: "horloge inconnue" } }
+        preparer_morceau(chemin, h, cles_ms)?
+    } catch {
+        Abime { .. } => .None,
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+    }
+    lu ?? Instant { ms: 0 - 1, corps: 0 }
+}
+
+/// Range ce qu'on a lu, sauf si un autre l'a fait avant nous ou si la passe a été arrêtée entre-temps.
+fn inscrire(mut p: Passe, v: Vue, horloge: Option<Horloge>, neufs: Vec<Morceau>) {
+    if p.allure != .Vive || p.suivant != v.suivant { return }
+    p.horloge = horloge
+    for m in neufs {
+        p.suivant = m.numero + 1
+        if p.plan.copie {
+            // Les instants doivent monter : un morceau qui recule ne peut être placé. Deux égaux, si : l'index
+            // oublie parfois une image clé à quelques centièmes de la suivante, et les deux se rangent là.
+            let avant = if p.morceaux.is_empty() { 0 } else { p.morceaux[p.morceaux.len() - 1].ms }
+            if m.ms >= avant { p.morceaux.push(m) }
+        } else { p.morceaux.push(Morceau { numero: m.numero, ms: borne(p.plan.bornes, m.numero), corps: 0 }) }
+    }
+    if v.sortie is .Some(fin) { p.allure = if fin == .Code(0) { .Finie } else { .Morte } }
+}
+
+/// Attend le segment `n` et rend le chemin de son fichier sous `racine`.
+priv fn servir(etat: std.sync.Mutex<Etat>, racine: str, jeton: str, n: u64, delai: u64) -> str
+    needs { Processus, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Souci }
+{
+    let limite = std.sys.Clock.now() + delai
+    let ordre = etat.with { mut e =>
+        e.prochaine += 1
+        e.prochaine
+    }
+    let lancee: Option<u64> = .None
+    loop {
+        let maintenant = std.sys.Clock.now()
+        let suite = etat.with { mut e => choisir(mut e, jeton, n, ordre, lancee, maintenant) }
+        match suite {
+            .Pret { passe, morceaux, fusionnee, essai } => {
+                return assembler(etat, racine, passe, n, morceaux, fusionnee, essai)?
+            },
+            .Attendre { passe } => {
+                if maintenant >= limite { fail Souci.Lent { detail: "trop lent${dernier_mot(etat, racine, passe)}" } }
+                if !observer(etat, racine, passe) { std.sys.Clock.sleep(std.time.millis(20)) }
+            },
+            .Lancer { passe } => {
+                lancee = .Some(passe)
+                lancer_passe(etat, racine, passe)?
+            },
+            .Complet => fail .Complet,
+            .Perdue => fail .Perdue,
+            .Fini => fail .Fini,
+            .Depassee => fail .Depassee,
+            .Ratee { passe } => {
+                let a_sec = etat.with { e => match passe_de(e, .Some(passe)) { .Some(p) => e.passes[p].a_sec, .None => false } }
+                if a_sec { fail Souci.Lent { detail: "disque plein" } }
+                let detail = "segment $n absent de la passe${dernier_mot(etat, racine, passe)}"
+                if disque_en_panne(lire_journal("$racine/p$passe/journal")) { fail Souci.Lent { detail } }
+                fail Souci.Rate { detail }
+            },
+        }
+    }
+}
+
+/// Un segment d'un seul morceau se sert tel quel ; sinon on colle ses morceaux dans un fichier.
+priv fn assembler(etat: std.sync.Mutex<Etat>, racine: str, passe: u64, n: u64, morceaux: Vec<Morceau>, fusionnee: bool, essai: u64) -> str
+    needs { std.sys.Fs } fails { Souci }
+{
+    let ext = etat.with { e => match passe_de(e, .Some(passe)) { .Some(p) => extension(e.passes[p].plan), .None => "" } }
+    if ext.is_empty() { fail Souci.Perdue }
+    if morceaux.len() == 1 { return "p$passe/${morceaux[0].numero}.$ext" }
+    let nom = "p$passe/s$n.$ext"
+    if fusionnee { return nom }
+    let sources: Vec<(str, u64)> = []
+    for m in morceaux { sources.push(("$racine/p$passe/${m.numero}.$ext", m.corps)) }
+    fusionner(sources, "$racine/p$passe/s$n-$essai.tmp", "$racine/$nom") catch {
+        std.sys.IoError { kind, .. } => fail Souci.Rate { detail: "segment perdu ($kind)" },
+    }
+    etat.with { mut e =>
+        if passe_de(e, .Some(passe)) is .Some(p) { if !e.passes[p].fusions.contains(n) { e.passes[p].fusions.push(n) } }
+    }
+    nom
+}
+
+/// La dernière ligne d'erreur de ffmpeg, sans le chemin du fichier : aucun chemin ne doit sortir.
+priv fn dernier_mot(etat: std.sync.Mutex<Etat>, racine: str, passe: u64) -> str needs { std.sys.Fs } {
+    let source = etat.with { e => match passe_de(e, .Some(passe)) { .Some(p) => e.passes[p].plan.source.chemin.clone(), .None => "" } }
+    let texte = derniere_ligne("$racine/p$passe/journal", source)
+    if texte.is_empty() { texte } else { " : $texte" }
+}
+
+fn derniere_ligne(journal: str, chemin: str) -> str needs { std.sys.Fs } {
+    let o = std.sys.Fs.read_regular_bounded(journal, 4 * JOURNAL_MAX) catch { std.sys.IoError { .. } => return "" }
+    let texte = o.to_str() catch { std.Malformed { .. } => return "" }
+    let fin = ""
+    for l in texte.lines() { if !l.trim().is_empty() { fin = l.trim() } }
+    if !chemin.is_empty() { fin = fin.replace(chemin, "le fichier") }
+    fin[0..fin.floor_char_boundary(std.num.min(fin.len(), 200))].clone()
+}
+
+// --- Séances ----------------------------------------------------------------
+
+priv fn valider(d: Demande) fails { Refus } {
+    let q = d.qualite
+    if q != "auto" && q != "1080" && q != "720" && q != "480" { fail Refus.Invalide { detail: "qualité inconnue" } }
+    if d.source.duree_ms <= 0 || d.source.duree_ms > POSITION_MAX { fail Refus.Invalide { detail: "durée impossible" } }
+    if !d.source.chemin.starts_with("/") { fail Refus.Invalide { detail: "chemin impossible" } }
+    if image_de(d.source) is .None { fail Refus.Illisible { detail: "aucune image dans ce fichier" } }
+    if d.audio is .Some(i) {
+        let ok = match piste_de(d.source, i) { .Some(p) => p.genre == "audio" && !p.externe, .None => false }
+        if !ok { fail Refus.Invalide { detail: "piste audio inconnue" } }
+    }
+    if d.incruste is .Some(i) {
+        let ok = match piste_de(d.source, i) { .Some(p) => p.genre == "sous_titre" && !p.texte && !p.externe, .None => false }
+        if !ok { fail Refus.Invalide { detail: "sous-titre à incruster inconnu" } }
+    }
+}
+
+priv fn choix(i: Option<i64>) -> str { match i { .Some(n) => "$n", .None => "-" } }
+
+priv fn plan_de(d: Demande, duree_ms: i64, index: Option<Index>, copie: bool, logiciel: bool) -> Plan {
+    let horloge_fichier = match index { .Some(i) => part_de_zero(i), .None => false }
+    let cles_ms: Vec<i64> = if copie { match index { .Some(i) => i.cles_ms.clone(), .None => [] } } else { [] }
+    let bornes = if copie { decouper_copie(cles_ms, duree_ms) } else { decouper_repli(duree_ms) }
+    let genre = if copie { "copie" } else if logiciel { "logiciel" } else { "repli" }
+    // La copie n'a qu'une qualité ; en repli, « auto » vaut 1080.
+    let qualite = if d.qualite == "auto" { "1080" } else { d.qualite.clone() }
+    Plan {
+        cle: "${d.source.item}|${d.source.chemin}|$duree_ms|$genre|$qualite|${choix(d.audio)}|${choix(d.incruste)}|${fin_choisie(d)}",
+        source: d.source.clone(), copie, logiciel, qualite, audio: d.audio, incruste: d.incruste,
+        horloge_fichier, cles_ms, bornes,
+    }
+}
+
+/// Où finit le son demandé : le contrôle peut l'apprendre entre deux séances, et la commande n'est plus la même.
+priv fn fin_choisie(d: Demande) -> i64 {
+    let .Some(i) = d.audio else { return 0 }
+    if piste_de(d.source, i) is .Some(p) { p.fin_ms } else { 0 }
+}
+
+/// Inscrit une séance et attend son premier segment. En cas d'échec, il n'en reste rien.
+priv fn tenter(etat: std.sync.Mutex<Etat>, racine: str, d: Demande, plan: Plan, position_ms: i64, delai: u64) -> Ouverte
+    needs { Processus, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Souci }
+{
+    let hasard = std.sys.Random.bytes(18) catch { std.os.Errno { .. } => fail Souci.Rate { detail: "pas de hasard" } }
+    let jeton = std.enc.base64_str(hasard, .UrlNoPad)
+    let n = segment_a(plan.bornes, position_ms)
+    let duree_ms = borne(plan.bornes, nombre(plan.bornes))
+    let mode = if plan.copie { "copie" } else { "repli" }
+    let maintenant = std.sys.Clock.now()
+    etat.with { mut e =>
+        e.seances.push(Seance {
+            jeton: jeton.clone(), personne: d.personne.clone(), chaine: d.chaine.clone(), plan: plan.clone(), segment: n, position_ms,
+            vue: maintenant, demande: maintenant,
+        })
+    }
+    let _ = servir(etat, racine, jeton, n, delai) catch {
+        Souci.Complet => { finir(etat, jeton, .None); fail .Complet },
+        Souci.Perdue => { finir(etat, jeton, .None); fail .Perdue },
+        Souci.Fini => { finir(etat, jeton, .None); fail .Fini },
+        Souci.Depassee => { finir(etat, jeton, .None); fail .Depassee },
+        Souci.Rate { detail } => { finir(etat, jeton, .None); fail Souci.Rate { detail } },
+        Souci.Lent { detail } => { finir(etat, jeton, .None); fail Souci.Lent { detail } },
+    }
+    Ouverte { jeton, mode, position_ms, duree_ms }
+}
+
+/// L'index du fichier, ou `.None` s'il n'est pas utilisable. Un fichier absent est une panne franche.
+priv fn index_de(s: Source) -> Option<Index> needs { std.sys.Fs } fails { Refus } {
+    if s.conteneur != "mkv" { return .None }
+    index_mkv(s.chemin) catch {
+        Abime { .. } => .None,
+        std.sys.IoError { kind, .. } => fail Refus.Illisible { detail: "fichier inaccessible ($kind)" },
+    }
+}
+
+enum Lecture { Connue { index: Option<Index> }, Permise, Attendre }
+
+priv fn demander_index(mut e: Etat, chemin: str, maintenant: u64) -> Lecture {
+    e.index = [x.clone() for x in e.index if maintenant < x.depuis + GARDE_INDEX]
+    for x in e.index { if x.chemin == chemin { return .Connue(x.index.clone()) } }
+    if e.lectures >= LECTURES_MAX { return .Attendre }
+    e.lectures += 1
+    .Permise
+}
+
+priv fn index_partage(etat: std.sync.Mutex<Etat>, s: Source) -> Option<Index> needs { std.sys.Fs, std.sys.Clock } fails { Refus } {
+    let limite = std.sys.Clock.now() + DELAI_LECTURE
+    loop {
+        let maintenant = std.sys.Clock.now()
+        let lecture = etat.with { mut e => demander_index(mut e, s.chemin, maintenant) }
+        match lecture {
+            .Connue { index } => return index,
+            .Permise => break,
+            .Attendre => if maintenant >= limite { fail Refus.Illisible { detail: "le disque ne répond pas" } },
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    let lu = try index_de(s)
+    let depuis = std.sys.Clock.now()
+    etat.with { mut e =>
+        e.lectures -= 1
+        if lu is .Ok(index) {
+            if e.index.len() >= INDEX_MAX { let _ = e.index.try_remove(0) }
+            e.index.push(IndexLu { chemin: s.chemin.clone(), index: index.clone(), depuis })
+        }
+    }
+    match move lu {
+        .Ok(index) => index,
+        .Err(r) => fail r,
+    }
+}
+
+priv fn ouvrir_seance(etat: std.sync.Mutex<Etat>, racine: str, d: Demande) -> Ouverte
+    needs { Processus, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refus }
+{
+    valider(d)?
+    let index = index_partage(etat, d.source)?
+    let detail = "rien ne vient"
+    // Trois essais au plus : la copie, le repli, et le repli sans la carte ; un tour de plus si l'on
+    // découvre en route que l'image s'arrête avant la durée annoncée.
+    let copie = copie_permise(d.source, d.codecs, d.qualite, d.incruste)
+    let logiciel = false
+    for _ in 0..4u64 {
+        let maintenant = std.sys.Clock.now()
+        let item = d.source.item
+        let (fin, interdite) = etat.with { e =>
+            let jusque = e.sans_copie.lookup_str(item) ?? 0
+            (e.fins_ms.lookup_str(item) ?? std.i64.MAX, jusque > maintenant)
+        }
+        let duree_ms = std.num.min(d.source.duree_ms, fin)
+        if duree_ms <= 0 { fail Refus.Illisible { detail: "aucune image dans ce fichier" } }
+        let position_ms = std.num.clamp(d.position_ms, 0, std.num.max(duree_ms - 1000, 0))
+        let en_copie = copie && !interdite && (match index { .Some(i) => coupable(i, duree_ms), .None => false })
+        let plan = plan_de(d, duree_ms, index, en_copie, logiciel)
+        // Se passer de la carte n'arrange qu'un ffmpeg qui a renoncé, pas un disque qui ne répond plus.
+        let sans_carte = logiciel || est_hdr(plan)
+        let oubli = SANS_COPIE
+        let dernier = match (try tenter(etat, racine, d, plan, position_ms, if en_copie { DELAI_COPIE } else { DELAI_REPLI })) {
+            .Ok(o) => return o,
+            .Err(Souci.Complet) => fail .Complet,
+            .Err(Souci.Perdue) => fail .Perdue,
+            .Err(Souci.Depassee) => fail .Perdue,
+            .Err(Souci.Fini) => continue,
+            .Err(Souci.Rate { detail: d2 }) => {
+                detail = d2
+                sans_carte
+            },
+            .Err(Souci.Lent { detail: d2 }) => {
+                detail = d2
+                oubli = SANS_COPIE_DISQUE
+                true
+            },
+        }
+        if en_copie { rompre(etat, item, oubli, detail) } else if dernier { break } else { logiciel = true }
+    }
+    fail Refus.Illisible { detail }
+}
+
+/// Ce fichier ne se copie pas : on le convertira, pendant `oubli`. En pleine lecture, la séance se dit perdue
+/// et le site la rouvre. Rien ne se voit à l'écran : le journal est seul à le dire.
+priv fn rompre(etat: std.sync.Mutex<Etat>, item: str, oubli: u64, detail: str) needs { std.sys.Clock, std.sys.Stdio } {
+    let jusque = std.sys.Clock.now() + oubli
+    etat.with { mut e =>
+        if e.sans_copie.len() >= 1000 { e.sans_copie.clear() }
+        e.sans_copie.insert(item.clone(), jusque)
+    }
+    std.sys.Stdio.eprintln("vidéo : $item ne se copie pas, $detail")
+}
+
+/// La séance `jeton`, si elle est bien à `personne`.
+priv fn la_sienne(e: Etat, jeton: str, personne: str) -> Option<u64> {
+    let .Some(i) = seance_de(e, jeton) else { return .None }
+    if e.seances[i].personne == personne { .Some(i) } else { .None }
+}
+
+priv fn rendre_liste(etat: std.sync.Mutex<Etat>, jeton: str, personne: str) -> str needs { std.sys.Clock } fails { Refus } {
+    let maintenant = std.sys.Clock.now()
+    let vue = etat.with { mut e =>
+        match la_sienne(e, jeton, personne) {
+            .Some(i) => {
+                e.seances[i].vue = maintenant
+                let s = e.seances[i]
+                Option.Some((s.plan.bornes.clone(), extension(s.plan), s.position_ms))
+            },
+            .None => Option.None,
+        }
+    }
+    let .Some((bornes, ext, position_ms)) = vue else { fail Refus.Perdue }
+    texte_liste(bornes, ext, "/flux/$jeton", position_ms)
+}
+
+/// Le numéro d'un nom `12.mp4`. Rien d'autre n'est accepté.
+pub fn numero_de(nom: str, ext: str) -> Option<u64> {
+    let morceaux = nom.split(".")
+    if morceaux.len() != 2 || morceaux[1] != ext { return .None }
+    let chiffres = morceaux[0]
+    if chiffres.is_empty() || chiffres.len() > 5 { return .None }
+    let n: u64 = 0
+    for i in 0..chiffres.len() {
+        let c = chiffres.byte(i)
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    .Some(n)
+}
+
+priv fn rendre_fichier(etat: std.sync.Mutex<Etat>, racine: str, jeton: str, personne: str, nom: str) -> str
+    needs { Processus, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Refus }
+{
+    let vue = etat.with { e =>
+        match la_sienne(e, jeton, personne) {
+            .Some(i) => {
+                let s = e.seances[i]
+                Option.Some((extension(s.plan), nombre(s.plan.bornes), s.segment, s.plan.source.item.clone()))
+            },
+            .None => Option.None,
+        }
+    }
+    let .Some((ext, total, segment, item)) = vue else { fail Refus.Perdue }
+    let init = nom == "i.mp4" && ext == "mp4"
+    let n = if init { segment } else { numero_de(nom, ext) ?? total }
+    if n >= total { fail Refus.Invalide { detail: "nom de segment inconnu" } }
+    let chemin = servir(etat, racine, jeton, n, DELAI_SEGMENT) catch {
+        Souci.Complet => fail Refus.Complet,
+        Souci.Perdue => fail Refus.Perdue,
+        // Le site rouvre une séance, qui connaîtra cette fois la vraie fin.
+        Souci.Fini => fail Refus.Perdue,
+        Souci.Depassee => fail Refus.Invalide { detail: "demande dépassée par une plus récente" },
+        Souci.Rate { detail } => {
+            if ext == "ts" { fail Refus.Illisible { detail } }
+            rompre(etat, item, SANS_COPIE, detail)
+            fail Refus.Perdue
+        },
+        Souci.Lent { detail } => {
+            if ext == "mp4" { rompre(etat, item, SANS_COPIE_DISQUE, detail) }
+            fail Refus.Perdue
+        },
+    }
+    if !init { return chemin }
+    // L'en-tête ne dépend pas du point de départ : celui de n'importe quelle passe du plan convient.
+    let dossier = std.path.parent(chemin) catch { std.NotFound => fail Refus.Perdue }
+    "$dossier/init.mp4"
+}
+
+
+priv fn noter_vie(etat: std.sync.Mutex<Etat>, jeton: str, personne: str, position_ms: i64, en_pause: bool)
+    needs { std.sys.Clock } fails { Refus }
+{
+    let maintenant = std.sys.Clock.now()
+    let connue = etat.with { mut e =>
+        match la_sienne(e, jeton, personne) {
+            .Some(i) => {
+                e.seances[i].vue = maintenant
+                e.seances[i].position_ms = std.num.clamp(position_ms, 0, POSITION_MAX)
+                e.seances[i].en_pause = en_pause
+                true
+            },
+            .None => false,
+        }
+    }
+    if !connue { fail Refus.Perdue }
+}
+
+/// Ferme une séance. `personne` vide : c'est la régie elle-même qui renonce.
+priv fn finir(etat: std.sync.Mutex<Etat>, jeton: str, personne: Option<str>) needs { Processus, std.sys.Clock } {
+    let maintenant = std.sys.Clock.now()
+    etat.with { mut e =>
+        let vue = match personne { .Some(p) => la_sienne(e, jeton, p), .None => seance_de(e, jeton) }
+        if vue is .Some(i) {
+            quitter(mut e, i, maintenant)
+            let _ = e.seances.try_remove(i)
+        }
+    }
+}
+
+priv fn compter(etat: std.sync.Mutex<Etat>) -> Map<str, u64> needs { std.sys.Clock } {
+    let maintenant = std.sys.Clock.now()
+    etat.with { e =>
+        let vus: Map<str, bool> = Map.new()
+        let r: Map<str, u64> = Map.new()
+        for s in e.seances {
+            // La barre ne peut pas être dans un identifiant de chaîne.
+            let qui = "${s.chaine}|${s.personne}"
+            if maintenant >= s.vue + SANS_VIE || vus.contains(qui) { continue }
+            vus.insert(qui, true)
+            r.insert(s.chaine.clone(), (r.lookup(s.chaine) ?? 0) + 1)
+        }
+        r
+    }
+}
+
+// --- Ménage -----------------------------------------------------------------
+
+priv fn faire_menage(etat: std.sync.Mutex<Etat>, racine: str) needs { Processus, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let actives = etat.with { e =>
+        let ids: Vec<u64> = []
+        for p in e.passes { if p.allure == .Vive { ids.push(p.id) } }
+        ids
+    }
+    for id in actives { let _ = observer(etat, racine, id) }
+    let maintenant = std.sys.Clock.now()
+    let m = etat.with { mut e => tour(mut e, maintenant) }
+    for f in m.effacer { let _ = effacer("$racine/$f") }
+    for j in m.journaux { let _ = borner_journal("$racine/$j") }
+}
+
+/// Un fichier abîmé fait écrire une ligne par image : on vide le journal avant qu'il ne grossisse.
+priv fn borner_journal(chemin: str) -> bool needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(chemin, .ReadWriteNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let trop = std.sys.Fs.size(fd)? > JOURNAL_MAX
+        if trop { std.sys.Fs.truncate(fd, 0)? }
+        trop
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Tout ce que le temps qui passe impose, décidé et signalé sous le verrou ; rend ce qui est à effacer.
+priv fn tour(mut e: Etat, maintenant: u64) -> Menage needs { Processus } {
+    let m = Menage { effacer: [], journaux: [] }
+    // De la fin vers le début : on retire en marchant.
+    let i = e.seances.len()
+    while i > 0 {
+        i -= 1
+        let s = e.seances[i]
+        let silence = std.u64.saturating_sub(maintenant, s.vue)
+        let repos = s.en_pause && std.u64.saturating_sub(maintenant, s.demande) >= PAUSE
+        if silence >= SANS_VIE || repos { quitter(mut e, i, maintenant) }
+        if silence >= SEANCE_MAX { let _ = e.seances.try_remove(i) }
+    }
+    i = e.passes.len()
+    while i > 0 {
+        i -= 1
+        let id = e.passes[i].id
+        let aimee = suivie(e, id)
+        if vivante(e.passes[i]) {
+            m.journaux.push("p$id/journal")
+            if !aimee { arreter_passe(mut e, i, maintenant) } else { regler_avance(mut e, i) }
+        }
+        if aimee { e.passes[i].utilisee = maintenant }
+        if suivis_ms(e, e.passes[i]) is .Some((_, bas)) {
+            for f in oublier_avant(mut e.passes[i], bas - RECUL_MS) { m.effacer.push(f.clone()) }
+        } else if !vivante(e.passes[i]) && std.u64.saturating_sub(maintenant, e.passes[i].utilisee) >= GARDE {
+            m.effacer.push("p$id")
+            let _ = e.passes.try_remove(i)
+        }
+    }
+    i = e.mourants.len()
+    while i > 0 {
+        i -= 1
+        let pid = e.mourants[i].pid
+        let parti = !(Processus.relever(pid) is .Vit)
+        if parti { let _ = e.mourants.try_remove(i) }
+        // Figé par le NAS, il n'entendra même pas SIGKILL : on le garde ici, sans jamais l'attendre.
+        else if std.u64.saturating_sub(maintenant, e.mourants[i].depuis) >= DELAI_TERM { Processus.signaler(pid, SIGKILL) }
+    }
+    m
+}
+
+/// Suspend une passe trop en avance, reprend celle que ses spectateurs rattrapent.
+priv fn regler_avance(mut e: Etat, i: u64) needs { Processus } {
+    let .Some((haut, _)) = suivis_ms(e, e.passes[i]) else { return }
+    let avance = avance_ms(e.passes[i], haut)
+    let pid = e.passes[i].pid
+    if pid == 0 { return }
+    if avance > AVANCE_MAX_MS && !e.passes[i].suspendue {
+        Processus.signaler(pid, SIGSTOP)
+        e.passes[i].suspendue = true
+    } else if avance < AVANCE_MIN_MS && e.passes[i].suspendue {
+        Processus.signaler(pid, SIGCONT)
+        e.passes[i].suspendue = false
+    }
+}
+
+/// Tue tout, tout de suite, et vide le dossier. Au démarrage, s'occupe aussi de ce qu'une application
+/// morte brutalement aurait laissé.
+priv fn tout_arreter(etat: std.sync.Mutex<Etat>, racine: str) needs { Processus, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let pids = etat.with { mut e =>
+        let l: Vec<i32> = []
+        for p in e.passes { if p.pid != 0 { l.push(p.pid) } }
+        for x in e.mourants { l.push(x.pid) }
+        for pid in l { Processus.signaler(pid, SIGKILL) }
+        e.seances.clear()
+        e.passes.clear()
+        e.mourants.clear()
+        l
+    }
+    // Un tué part en quelques millisecondes ; un figé, jamais : on l'abandonne sans l'attendre.
+    let limite = std.sys.Clock.now() + 2 * SECONDE
+    for pid in pids {
+        while Processus.relever(pid) is .Vit {
+            if std.sys.Clock.now() >= limite {
+                Processus.abandonner(pid)
+                break
+            }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+    }
+    let restes = std.sys.Fs.list(racine) catch { std.sys.IoError { .. } => [] }
+    for r in restes {
+        tuer_reste(racine, r.name)
+        let _ = effacer("$racine/${r.name}")
+    }
+}
+
+/// Le ffmpeg d'un dossier laissé par une application morte. Son numéro a pu resservir depuis : on ne
+/// tue que si sa commande parle bien de ce dossier.
+priv fn tuer_reste(racine: str, nom: str) needs { std.sys.Process, std.sys.Fs } {
+    let pid = try {
+        std.num.parse_i64(std.sys.Fs.read_regular_bounded("$racine/$nom/pid", 32)?.to_str()?)?
+    } catch {
+        std.sys.IoError { .. } => 0,
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+    if pid <= 1 || pid > 4_194_304 { return }
+    let commande = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open("/proc/$pid/cmdline", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        while std.sys.Fs.read_some(fd, mut commande)? > 0 && commande.len() < JOURNAL_MAX {}
+    } catch { std.sys.IoError { .. } => return }
+    let cherche = std.bytes.of_str("$racine/$nom/")
+    if std.bytes.find(commande, 0, commande.len(), cherche) < commande.len() {
+        let _ = (try std.sys.Process.kill(pid.to_u64(), SIGKILL)).is_ok()
+    }
+}

@@ -1,0 +1,70 @@
+/// Tirage par cycles : dans un cycle, chaque titre passe une fois et une seule.
+///
+/// L'état ne contient que ce qui est PASSÉ, jamais ce qui reste à passer. Ce qui reste se recalcule
+/// à chaque tirage (catalogue moins passés) : un titre ajouté entre donc tout seul dans le cycle en
+/// cours, un titre retiré disparaît tout seul, et il n'y a aucune liste à resynchroniser.
+namespace programmation
+
+/// Ce qui est passé, du plus ancien au plus récent.
+@derive(Eq, Show, Default)
+pub struct Cycle {
+    /// 0 tant que rien n'est passé, puis 1, 2, 3…
+    pub numero: u64 = 0,
+    /// Passés dans le cycle en cours.
+    pub vus: Vec<str> = [],
+    /// Passés dans le cycle précédent : sert à ne pas reprendre un titre trop vite.
+    pub precedents: Vec<str> = [],
+}
+
+/// Un choix : l'identifiant, et le cycle auquel il appartient.
+@derive(Eq, Show)
+pub struct Choix { pub id: str, pub cycle: u64 }
+
+/// Combien d'autres titres séparent au moins deux passages du même, pour un catalogue de `n`.
+/// La moitié : assez pour que rien ne revienne vite au changement de cycle, assez peu pour que
+/// l'ordre reste imprévisible. Vaut au moins 1 dès qu'il y a 2 titres.
+pub fn ecart_minimal(n: u64) -> u64 { n / 2 }
+
+/// Range un passage dans l'état. C'est la seule façon de le modifier : tirer puis noter, ou relire
+/// le journal et noter chaque ligne, donnent le même état.
+pub fn Cycle.noter(mut c: Cycle, id: str, numero: u64) {
+    if numero != c.numero {
+        c.precedents = std.mem.take(mut c.vus)
+        c.numero = numero
+    }
+    c.vus.push(id.clone())
+}
+
+/// Les `ecart` derniers passages, sans remonter au-delà du cycle précédent.
+priv fn recents(c: Cycle, ecart: u64) -> Set<str> {
+    let r: Set<str> = Set.new()
+    let du_cycle = std.num.min<u64>(ecart, c.vus.len())
+    for i in c.vus.len() - du_cycle..c.vus.len() { r.insert(c.vus[i].clone()) }
+    let d_avant = std.num.min<u64>(ecart - du_cycle, c.precedents.len())
+    for i in c.precedents.len() - d_avant..c.precedents.len() { r.insert(c.precedents[i].clone()) }
+    r
+}
+
+/// Tire un identifiant de `catalogue` sans modifier l'état. `.None` si le catalogue est vide.
+///
+/// Chaque titre restant a la même chance de sortir ; tirer ainsi sans remise revient à mélanger le
+/// cycle d'avance. Quand le cycle est fini, on en ouvre un autre.
+pub fn Cycle.tirer(c: Cycle, catalogue: [str], mut alea: std.rand.Rng) -> Option<Choix> {
+    if catalogue.len() == 0 { return .None }
+    let vus: Set<str> = Set.new()
+    for id in c.vus { vus.insert(id.clone()) }
+    let restants: Vec<u64> = [i for i in 0..catalogue.len() if !vus.contains(catalogue[i])]
+    let numero = if c.numero == 0 { 1u64 } else { c.numero }
+    if restants.is_empty() {
+        numero += 1
+        restants = [i for i in 0..catalogue.len()]
+    }
+
+    // On écarte les titres passés il y a trop peu de temps. Il en reste toujours au moins un : avec
+    // n titres au catalogue et v passés dans ce cycle, il reste au moins n - v candidats, et on en
+    // écarte au plus n/2 - v (les passés du cycle ne sont déjà plus candidats).
+    let trop_tot = recents(c, ecart_minimal(catalogue.len()))
+    let permis: Vec<u64> = [i for i in restants if !trop_tot.contains(catalogue[i])]
+    if permis.is_empty() { return .None }
+    .Some(Choix { id: catalogue[permis[alea.below(permis.len())]].clone(), cycle: numero })
+}

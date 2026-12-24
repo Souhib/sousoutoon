@@ -1,0 +1,824 @@
+[
+ {
+  "id": "series",
+  "nom": "Séries",
+  "programmes": [
+   {
+    "titre": "Les Vampires",
+    "titre_original": null,
+    "sous_titre": "La Tête coupée",
+    "saison": 1,
+    "episode": 1,
+    "annee": 1915,
+    "genres": [
+     "Policier",
+     "Mystère"
+    ],
+    "resume": "Philippe Guérande, reporter, traque une bande de criminels qui se promène sur les toits de Paris en collant noir. Le chef change de visage à chaque épisode ; la bande, elle, garde de très bonnes chaussures.",
+    "resume_langue": "fr",
+    "duree_s": 1980,
+    "fond": "series-0-fond.webp",
+    "affiche": "series-0-affiche.webp",
+    "plans": [
+     [
+      "series-0-fond.webp",
+      [49, 73, 85]
+     ],
+     [
+      "series-0-plan2.webp",
+      [76, 99, 105]
+     ]
+    ]
+   },
+   {
+    "titre": "Palier 4",
+    "titre_original": null,
+    "sous_titre": "La clé sous le paillasson",
+    "saison": 1,
+    "episode": 1,
+    "annee": 1994,
+    "genres": [
+     "Comédie"
+    ],
+    "resume": "Mme Ortega jure que le chat du 12 sait lire. Le 10 a laissé sa clé sous le paillasson, et tout l’immeuble le sait, sauf le 10.",
+    "resume_langue": "fr",
+    "duree_s": 1476,
+    "rapport": 1.333,
+    "fond": "series-1-fond.webp",
+    "affiche": "series-1-affiche.webp",
+    "plans": [
+     [
+      "series-1-fond-cadre.webp",
+      [167, 143, 110]
+     ],
+     [
+      "series-1-plan2-cadre.webp",
+      [143, 132, 116]
+     ]
+    ]
+   },
+   {
+    "titre": "Sirocco",
+    "titre_original": null,
+    "sous_titre": "La valise",
+    "saison": 1,
+    "episode": 1,
+    "annee": 2021,
+    "genres": [
+     "Policier",
+     "Drame"
+    ],
+    "resume": "Le vent se lève, le bateau ne partira pas. Au bout du quai, un homme attend depuis trois jours avec une valise qui n’est pas la sienne.",
+    "resume_langue": "fr",
+    "duree_s": 3126,
+    "fond": "series-2-fond.webp",
+    "affiche": "series-2-affiche.webp",
+    "plans": [
+     [
+      "series-2-fond.webp",
+      [195, 142, 89]
+     ],
+     [
+      "series-2-plan2.webp",
+      [198, 151, 98]
+     ]
+    ]
+   },
+   {
+    "titre": "Gardiens de phare",
+    "titre_original": null,
+    "sous_titre": "Force neuf",
+    "saison": 1,
+    "episode": 1,
+    "annee": 2018,
+    "genres": [
+     "Drame",
+     "Aventure"
+    ],
+    "resume": "Force neuf annoncée pour la nuit. Le ravitaillement est en mer, la relève aussi, et la lampe doit tenir jusqu’au matin.",
+    "resume_langue": "fr",
+    "duree_s": 2905,
+    "fond": "series-3-fond.webp",
+    "affiche": "series-3-affiche.webp",
+    "plans": [
+     [
+      "series-3-fond.webp",
+      [65, 94, 97]
+     ],
+     [
+      "series-3-plan2.webp",
+      [85, 118, 119]
+     ]
+    ]
+   },
+   {
+    "titre": "Le Dernier Autorail",
+    "titre_original": null,
+    "sous_titre": "La halte de Combe-Noire",
+    "saison": 1,
+    "episode": 1,
+    "annee": 1987,
+    "genres": [
+     "Drame",
+     "Famille"
+    ],
+    "resume": "The line closes in the spring. Until then, the 6:12 still stops at every halt in the valley, even those where no one has boarded since last winter.",
+    "resume_langue": "en",
+    "duree_s": 3310,
+    "fond": "series-4-fond.webp",
+    "affiche": "series-4-affiche.webp",
+    "plans": [
+     [
+      "series-4-fond.webp",
+      [155, 166, 145]
+     ],
+     [
+      "series-4-plan2.webp",
+      [173, 164, 138]
+     ]
+    ]
+   },
+   {
+    "titre": "Les Dames de la poste centrale : chronique d’un guichet",
+    "titre_original": null,
+    "sous_titre": "Recommandé avec accusé",
+    "saison": 1,
+    "episode": 1,
+    "annee": 2017,
+    "genres": [
+     "Comédie"
+    ],
+    "resume": null,
+    "resume_langue": null,
+    "duree_s": 3513,
+    "fond": null,
+    "affiche": null,
+    "plans": [
+     [
+      "mire-series.webp",
+      [157, 53, 39]
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "id": "animes",
+  "nom": "Animés",
+  "programmes": [
+   {
+    "titre": "Colosse 7",
+    "titre_original": null,
+    "sous_titre": "Jour de lessive",
+    "saison": 1,
+    "episode": 1,
+    "annee": 2004,
+    "genres": [
+     "Animation",
+     "Science-fiction",
+     "Aventure"
+    ],
+    "resume": "Construit pour une guerre que tout le monde a oubliée, le Colosse 7 a trouvé un emploi dans le quartier : il tient la corde à linge. Aujourd’hui, on lave les draps.",
+    "resume_langue": "fr",
+    "duree_s": 1421,
+    "fond": "animes-0-fond.webp",
+    "affiche": "animes-0-affiche.webp",
+    "plans": [
+     [
+      "animes-0-fond.webp",
+      [176, 155, 152]
+     ],
+     [
+      "animes-0-plan2.webp",
+      [164, 144, 142]
+     ]
+    ]
+   },
+   {
+    "titre": "Kitsuné Express",
+    "titre_original": null,
+    "sous_titre": "Le contrôleur a une queue",
+    "saison": 1,
+    "episode": 1,
+    "annee": 2016,
+    "genres": [
+     "Animation",
+     "Mystère"
+    ],
+    "resume": "Le train de nuit ne figure sur aucun horaire. Son contrôleur poinçonne les billets, réveille les dormeurs, et cache mal sa queue.",
+    "resume_langue": "fr",
+    "duree_s": 1440,
+    "fond": "animes-1-fond.webp",
+    "affiche": "animes-1-affiche.webp",
+    "plans": [
+     [
+      "animes-1-fond.webp",
+      [110, 74, 73]
+     ],
+     [
+      "animes-1-plan2.webp",
+      [119, 93, 92]
+     ]
+    ]
+   },
+   {
+    "titre": "Le Club des cerfs-volants",
+    "titre_original": null,
+    "sous_titre": "Vent d’ouest",
+    "saison": 1,
+    "episode": 1,
+    "annee": 2011,
+    "genres": [
+     "Animation",
+     "Jeunesse"
+    ],
+    "resume": "Quatre heures de l’après-midi, vent d’ouest. La carpe de papier de Nao n’a jamais tenu en l’air plus d’une minute.",
+    "resume_langue": "fr",
+    "duree_s": 1380,
+    "fond": "animes-2-fond.webp",
+    "affiche": "animes-2-affiche.webp",
+    "plans": [
+     [
+      "animes-2-fond.webp",
+      [132, 178, 171]
+     ],
+     [
+      "animes-2-plan2.webp",
+      [158, 184, 190]
+     ]
+    ]
+   },
+   {
+    "titre": "Soupe de minuit",
+    "titre_original": null,
+    "sous_titre": "Le héron de la table 2",
+    "saison": 1,
+    "episode": 1,
+    "annee": 2019,
+    "genres": [
+     "Animation",
+     "Comédie"
+    ],
+    "resume": "La roulotte ouvre quand les autres ferment. Ce soir, le héron du canal commande la même chose que d’habitude, et le chat fait semblant de ne pas s’en souvenir.",
+    "resume_langue": "fr",
+    "duree_s": 1410,
+    "fond": "animes-3-fond.webp",
+    "affiche": "animes-3-affiche.webp",
+    "plans": [
+     [
+      "animes-3-fond.webp",
+      [85, 62, 73]
+     ],
+     [
+      "animes-3-plan2.webp",
+      [157, 104, 90]
+     ]
+    ]
+   },
+   {
+    "titre": "La Baleine des nuages",
+    "titre_original": null,
+    "sous_titre": null,
+    "saison": 0,
+    "episode": 1,
+    "annee": 2022,
+    "genres": [
+     "Animation",
+     "Fantastique",
+     "Aventure"
+    ],
+    "resume": "Une fois l’an, une baleine passe au-dessus de la ville avec un village sur le dos. Cette année, quelqu’un lui a fait signe.",
+    "resume_langue": "fr",
+    "duree_s": 2827,
+    "fond": "animes-4-fond.webp",
+    "affiche": "animes-4-affiche.webp",
+    "plans": [
+     [
+      "animes-4-fond.webp",
+      [102, 103, 136]
+     ],
+     [
+      "animes-4-plan2.webp",
+      [99, 115, 149]
+     ]
+    ]
+   },
+   {
+    "titre": "Ninja à mi-temps",
+    "titre_original": null,
+    "sous_titre": "Le lundi, je m’entraîne",
+    "saison": 1,
+    "episode": 1,
+    "annee": 2009,
+    "genres": [
+     "Animation",
+     "Comédie"
+    ],
+    "resume": null,
+    "resume_langue": null,
+    "duree_s": 1483,
+    "fond": null,
+    "affiche": null,
+    "plans": [
+     [
+      "mire-animes.webp",
+      [49, 78, 132]
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "id": "dessins-animes",
+  "nom": "Dessins animés",
+  "programmes": [
+   {
+    "titre": "Fantasmagorie",
+    "titre_original": null,
+    "sous_titre": null,
+    "saison": null,
+    "episode": null,
+    "annee": 1908,
+    "genres": [
+     "Animation"
+    ],
+    "resume": "Un bonhomme de craie se pend à une barre, sort d’une bouteille, devient une fleur, puis un éléphant. Le premier dessin animé d’Émile Cohl, et quelques autres.",
+    "resume_langue": "fr",
+    "duree_s": 478,
+    "rapport": 1.333,
+    "fond": "dessins-animes-0-fond.webp",
+    "affiche": "dessins-animes-0-affiche.webp",
+    "plans": [
+     [
+      "dessins-animes-0-fond-cadre.webp",
+      [28, 32, 30]
+     ],
+     [
+      "dessins-animes-0-plan2-cadre.webp",
+      [35, 40, 37]
+     ]
+    ]
+   },
+   {
+    "titre": "Gertie le dinosaure",
+    "titre_original": "Gertie the Dinosaur",
+    "sous_titre": null,
+    "saison": null,
+    "episode": null,
+    "annee": 1914,
+    "genres": [
+     "Animation",
+     "Comédie"
+    ],
+    "resume": "Winsor McCay a parié qu’il ferait bouger un dinosaure. Gertie salue, mange un arbre, boit un lac et boude quand on la gronde.",
+    "resume_langue": "fr",
+    "duree_s": 735,
+    "fond": "dessins-animes-1-fond.webp",
+    "affiche": "dessins-animes-1-affiche.webp",
+    "plans": [
+     [
+      "dessins-animes-1-fond.webp",
+      [193, 182, 145]
+     ],
+     [
+      "dessins-animes-1-plan2.webp",
+      [197, 189, 150]
+     ]
+    ]
+   },
+   {
+    "titre": "Capitaine Pastèque",
+    "titre_original": null,
+    "sous_titre": "Le trésor des pépins",
+    "saison": 1,
+    "episode": 14,
+    "annee": 2003,
+    "genres": [
+     "Animation",
+     "Jeunesse"
+    ],
+    "resume": "À bord de la Tranche, trois-mâts qui prend l’eau par les pépins, le capitaine cherche un trésor. La carte est écrite au dos d’une banane, et l’équipage a faim.",
+    "resume_langue": "fr",
+    "duree_s": 1335,
+    "fond": "dessins-animes-2-fond.webp",
+    "affiche": "dessins-animes-2-affiche.webp",
+    "plans": [
+     [
+      "dessins-animes-2-fond.webp",
+      [112, 168, 160]
+     ],
+     [
+      "dessins-animes-2-plan2.webp",
+      [143, 159, 143]
+     ]
+    ]
+   },
+   {
+    "titre": "Grand Prix Escargot",
+    "titre_original": null,
+    "sous_titre": "Le virage de la salade",
+    "saison": 2,
+    "episode": 8,
+    "annee": 2007,
+    "genres": [
+     "Animation",
+     "Comédie"
+    ],
+    "resume": "Dernier tour du potager. Le numéro 1 mène depuis mardi, mais le numéro 4 a trouvé l’aspiration derrière une limace.",
+    "resume_langue": "fr",
+    "duree_s": 790,
+    "fond": "dessins-animes-3-fond.webp",
+    "affiche": "dessins-animes-3-affiche.webp",
+    "plans": [
+     [
+      "dessins-animes-3-fond.webp",
+      [138, 144, 122]
+     ],
+     [
+      "dessins-animes-3-plan2.webp",
+      [143, 116, 77]
+     ]
+    ]
+   },
+   {
+    "titre": "La Girafe du sixième",
+    "titre_original": null,
+    "sous_titre": "Les travaux",
+    "saison": 2,
+    "episode": 25,
+    "annee": 1999,
+    "genres": [
+     "Animation",
+     "Jeunesse"
+    ],
+    "resume": "Officiellement, elle habite au cinquième. Les voisins du dessus ont fini par lui laisser un trou dans le plancher, et une plante verte.",
+    "resume_langue": "fr",
+    "duree_s": 1567,
+    "fond": "dessins-animes-4-fond.webp",
+    "affiche": "dessins-animes-4-affiche.webp",
+    "plans": [
+     [
+      "dessins-animes-4-fond.webp",
+      [167, 169, 161]
+     ],
+     [
+      "dessins-animes-4-plan2.webp",
+      [174, 157, 122]
+     ]
+    ]
+   },
+   {
+    "titre": "Les Contes du palier : l’ascenseur en panne",
+    "titre_original": null,
+    "sous_titre": "Entre deux étages",
+    "saison": 1,
+    "episode": 11,
+    "annee": 2003,
+    "genres": [
+     "Animation",
+     "Éducatif"
+    ],
+    "resume": null,
+    "resume_langue": null,
+    "duree_s": 1415,
+    "fond": null,
+    "affiche": null,
+    "plans": [
+     [
+      "mire-dessins-animes.webp",
+      [205, 156, 46]
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "id": "films",
+  "nom": "Films",
+  "programmes": [
+   {
+    "titre": "Le Voyage dans la Lune",
+    "titre_original": null,
+    "sous_titre": null,
+    "saison": null,
+    "episode": null,
+    "annee": 1902,
+    "genres": [
+     "Science-fiction",
+     "Aventure"
+    ],
+    "resume": "Six savants montent dans un obus et visent la Lune. Ils la touchent. Elle n’a pas l’air contente.",
+    "resume_langue": "fr",
+    "duree_s": 840,
+    "rapport": 2.392,
+    "fond": "films-0-fond.webp",
+    "affiche": "films-0-affiche.webp",
+    "plans": [
+     [
+      "films-0-fond-cadre.webp",
+      [85, 102, 94]
+     ],
+     [
+      "films-0-plan2-cadre.webp",
+      [129, 132, 110]
+     ]
+    ]
+   },
+   {
+    "titre": "Nosferatu",
+    "titre_original": "Nosferatu, eine Symphonie des Grauens",
+    "sous_titre": null,
+    "saison": null,
+    "episode": null,
+    "annee": 1922,
+    "genres": [
+     "Horreur",
+     "Fantastique"
+    ],
+    "resume": "Un clerc de notaire part vendre une maison dans les Carpates. Le client vit la nuit, voyage avec sa terre et regarde beaucoup les cous.",
+    "resume_langue": "fr",
+    "duree_s": 5640,
+    "rapport": 2.392,
+    "fond": "films-1-fond.webp",
+    "affiche": "films-1-affiche.webp",
+    "plans": [
+     [
+      "films-1-fond-cadre.webp",
+      [76, 69, 46]
+     ],
+     [
+      "films-1-plan2-cadre.webp",
+      [126, 115, 75]
+     ]
+    ]
+   },
+   {
+    "titre": "Vingt mille lieues sous les mers",
+    "titre_original": "20,000 Leagues Under the Sea",
+    "sous_titre": null,
+    "saison": null,
+    "episode": null,
+    "annee": 1916,
+    "genres": [
+     "Aventure",
+     "Science-fiction"
+    ],
+    "resume": "A sea monster is sinking ships. The professor sent to hunt it finds rivets, a library, and a captain who will not let him go home.",
+    "resume_langue": "en",
+    "duree_s": 6300,
+    "rapport": 2.392,
+    "fond": "films-2-fond.webp",
+    "affiche": "films-2-affiche.webp",
+    "plans": [
+     [
+      "films-2-fond-cadre.webp",
+      [73, 100, 98]
+     ],
+     [
+      "films-2-plan2-cadre.webp",
+      [119, 90, 80]
+     ]
+    ]
+   },
+   {
+    "titre": "L’Homme qui repassait la mer",
+    "titre_original": null,
+    "sous_titre": null,
+    "saison": null,
+    "episode": null,
+    "annee": 1967,
+    "genres": [
+     "Comédie",
+     "Fantastique"
+    ],
+    "resume": "Chaque matin avant le premier bateau, Marcel sort la planche, chauffe le fer et repasse la baie. Le jour où il prend un congé, les vagues reviennent.",
+    "resume_langue": "fr",
+    "duree_s": 6720,
+    "rapport": 2.392,
+    "fond": "films-3-fond.webp",
+    "affiche": "films-3-affiche.webp",
+    "plans": [
+     [
+      "films-3-fond-cadre.webp",
+      [174, 187, 167]
+     ],
+     [
+      "films-3-plan2-cadre.webp",
+      [209, 192, 165]
+     ]
+    ]
+   },
+   {
+    "titre": "Le Taxi aux citrons",
+    "titre_original": null,
+    "sous_titre": null,
+    "saison": null,
+    "episode": null,
+    "annee": 1978,
+    "genres": [
+     "Comédie",
+     "Aventure"
+    ],
+    "resume": "Huit cents kilos de citrons, une chèvre et un mariage dans deux jours, six cents kilomètres plus au sud. Le compteur tourne, la galerie aussi.",
+    "resume_langue": "fr",
+    "duree_s": 6060,
+    "rapport": 2.392,
+    "fond": "films-4-fond.webp",
+    "affiche": "films-4-affiche.webp",
+    "plans": [
+     [
+      "films-4-fond-cadre.webp",
+      [167, 160, 124]
+     ],
+     [
+      "films-4-plan2-cadre.webp",
+      [192, 154, 103]
+     ]
+    ]
+   },
+   {
+    "titre": "Le Grand Bal des parapluies",
+    "titre_original": null,
+    "sous_titre": null,
+    "saison": null,
+    "episode": null,
+    "annee": 1959,
+    "genres": [
+     "Romance",
+     "Comédie"
+    ],
+    "resume": null,
+    "resume_langue": null,
+    "duree_s": 6360,
+    "fond": null,
+    "affiche": null,
+    "plans": [
+     [
+      "mire-films.webp",
+      [41, 103, 70]
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "id": "spectacles",
+  "nom": "Spectacles",
+  "programmes": [
+   {
+    "titre": "Cyrano de Bergerac",
+    "titre_original": null,
+    "sous_titre": null,
+    "saison": null,
+    "episode": null,
+    "annee": 2019,
+    "genres": [
+     "Théâtre",
+     "Romance"
+    ],
+    "resume": "Il a le verbe, l’épée et le nez. Il prête le premier à un autre pour parler à Roxane, sous son balcon, à la nuit tombée.",
+    "resume_langue": "fr",
+    "duree_s": 7920,
+    "fond": "spectacles-0-fond.webp",
+    "affiche": "spectacles-0-affiche.webp",
+    "plans": [
+     [
+      "spectacles-0-fond.webp",
+      [111, 78, 86]
+     ],
+     [
+      "spectacles-0-plan2.webp",
+      [120, 112, 120]
+     ]
+    ]
+   },
+   {
+    "titre": "Le Lac des cygnes",
+    "titre_original": null,
+    "sous_titre": null,
+    "saison": null,
+    "episode": null,
+    "annee": 2018,
+    "genres": [
+     "Danse"
+    ],
+    "resume": "Le jour, Odette est un cygne. La nuit, elle danse. Le prince n’a que jusqu’au matin pour ne pas se tromper de robe.",
+    "resume_langue": "fr",
+    "duree_s": 7500,
+    "fond": "spectacles-1-fond.webp",
+    "affiche": "spectacles-1-affiche.webp",
+    "plans": [
+     [
+      "spectacles-1-fond.webp",
+      [63, 79, 126]
+     ],
+     [
+      "spectacles-1-plan2.webp",
+      [101, 114, 155]
+     ]
+    ]
+   },
+   {
+    "titre": "La Funambule du cinquième",
+    "titre_original": null,
+    "sous_titre": null,
+    "saison": null,
+    "episode": null,
+    "annee": 2022,
+    "genres": [
+     "Cirque"
+    ],
+    "resume": "Entre les deux façades de la rue, il y a une corde à linge. Le jeudi soir, on enlève les chemises et Lina traverse.",
+    "resume_langue": "fr",
+    "duree_s": 4260,
+    "fond": "spectacles-2-fond.webp",
+    "affiche": "spectacles-2-affiche.webp",
+    "plans": [
+     [
+      "spectacles-2-fond.webp",
+      [114, 100, 106]
+     ],
+     [
+      "spectacles-2-plan2.webp",
+      [126, 119, 129]
+     ]
+    ]
+   },
+   {
+    "titre": "Jazz au balcon",
+    "titre_original": null,
+    "sous_titre": null,
+    "saison": null,
+    "episode": null,
+    "annee": 2016,
+    "genres": [
+     "Concert"
+    ],
+    "resume": "Cinq voisins, cinq balcons et une seule partition, montée au panier d’un étage à l’autre. Le chat du premier est contre.",
+    "resume_langue": "fr",
+    "duree_s": 5740,
+    "fond": "spectacles-3-fond.webp",
+    "affiche": "spectacles-3-affiche.webp",
+    "plans": [
+     [
+      "spectacles-3-fond.webp",
+      [116, 88, 89]
+     ],
+     [
+      "spectacles-3-plan2.webp",
+      [131, 103, 95]
+     ]
+    ]
+   },
+   {
+    "titre": "Seule avec mon canapé",
+    "titre_original": null,
+    "sous_titre": null,
+    "saison": null,
+    "episode": null,
+    "annee": 2023,
+    "genres": [
+     "Comédie"
+    ],
+    "resume": "Une heure et quart de conversation avec un meuble. Il a tout vu, tout entendu, et il ne répond jamais.",
+    "resume_langue": "fr",
+    "duree_s": 4585,
+    "fond": null,
+    "affiche": "spectacles-4-affiche.webp",
+    "plans": [
+     [
+      "spectacles-4-fond.webp",
+      [91, 57, 66]
+     ],
+     [
+      "spectacles-4-plan2.webp",
+      [130, 79, 78]
+     ]
+    ]
+   },
+   {
+    "titre": "Le Grand Orchestre des casseroles",
+    "titre_original": null,
+    "sous_titre": null,
+    "saison": null,
+    "episode": null,
+    "annee": 2012,
+    "genres": [
+     "Concert",
+     "Comédie"
+    ],
+    "resume": null,
+    "resume_langue": null,
+    "duree_s": 5528,
+    "fond": null,
+    "affiche": null,
+    "plans": [
+     [
+      "mire-spectacles.webp",
+      [207, 136, 142]
+     ]
+    ]
+   }
+  ]
+ }
+]

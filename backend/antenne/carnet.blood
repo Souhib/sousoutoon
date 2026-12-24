@@ -1,0 +1,104 @@
+/// Ce que l'application note en passant : les séances ouvertes, les réglages déjà lus, les ennuis en
+/// cours. Rien ici ne survit à un redémarrage.
+namespace antenne
+
+/// Sans nouvelles depuis ce temps, une séance est oubliée. Le site en donne toutes les 20 s.
+priv const OUBLI_MS: i64 = 600_000
+/// Sans signe de vie depuis ce temps, la base est dite muette. On la tâte toutes les deux secondes.
+priv const BASE_MUETTE_MS: i64 = 8_000
+
+/// Un ennui en cours, pour `/api/status`.
+@derive(std.Json, Eq, Show)
+pub struct Constat { pub key: str, pub severity: str, pub message: str }
+
+@derive(Eq, Show)
+priv struct Billet { jeton: str, personne: str, prep: str, vu_ms: i64 }
+
+@derive(Eq, Show)
+priv struct Ennui { constat: Constat, jusqu_a_ms: i64 }
+
+priv struct Pages { billets: Vec<Billet>, reglages: Map<str, Reglages>, ennuis: Vec<Ennui>, partie: bool, base_ms: i64 }
+
+pub shareable service Carnet {
+    /// `prep` : le dossier des sous-titres auquel cette séance donne droit.
+    fn ouvrir(jeton: str, personne: str, prep: str, t: i64)
+    /// Rend `prep`, et note que la séance vit. `.None` : inconnue, ou à quelqu'un d'autre.
+    fn seance(jeton: str, personne: str, t: i64) -> Option<str>
+    fn fermer(jeton: str, personne: str)
+    fn reglages(personne: str) -> Option<Reglages>
+    fn poser_reglages(personne: str, r: Reglages)
+    /// Vrai si l'ennui est nouveau : à écrire au journal une seule fois. Il se lève seul à `jusqu_a_ms`.
+    fn constater(cle: str, message: str, jusqu_a_ms: i64) -> bool
+    /// Vrai si l'ennui était là.
+    fn lever(cle: str) -> bool
+    fn constats(t: i64) -> Vec<Constat>
+    /// Une partie de jeu est-elle en cours sur la même machine ?
+    fn noter_partie(oui: bool)
+    fn partie() -> bool
+    /// La base vient de répondre à l'instant `t`, ou de se taire (`t` = 0).
+    fn noter_base(t: i64)
+    fn base_vivante(t: i64) -> bool
+}
+
+priv fn pages_vides() -> std.sync.Mutex<Pages> {
+    std.sync.Mutex.new(Pages { billets: [], reglages: Map.new(), ennuis: [], partie: false, base_ms: 0 })
+}
+
+priv fn retrouver(pages: std.sync.Mutex<Pages>, jeton: str, personne: str, t: i64) -> Option<str> {
+    pages.with { mut p =>
+        for b in mut p.billets {
+            if b.jeton == jeton && b.personne == personne {
+                b.vu_ms = t
+                return .Some(b.prep.clone())
+            }
+        }
+        .None
+    }
+}
+
+priv fn consigner(pages: std.sync.Mutex<Pages>, cle: str, message: str, jusqu_a_ms: i64) -> bool {
+    pages.with { mut p =>
+        let avant = p.ennuis.len()
+        p.ennuis.retain { e => e.constat.key != cle }
+        let neuf = p.ennuis.len() == avant
+        p.ennuis.push(Ennui { constat: Constat { key: cle.clone(), severity: "panne", message: message.clone() }, jusqu_a_ms })
+        neuf
+    }
+}
+
+pub layer Carnet.EnMemoire: Carnet {
+    let pages: std.sync.Mutex<Pages> = pages_vides()
+
+    fn ouvrir(jeton: str, personne: str, prep: str, t: i64) {
+        pages.with { mut p =>
+            p.billets.retain { b => t - b.vu_ms < OUBLI_MS }
+            p.billets.push(Billet { jeton: jeton.clone(), personne: personne.clone(), prep: prep.clone(), vu_ms: t })
+        }
+    }
+    fn seance(jeton: str, personne: str, t: i64) -> Option<str> { retrouver(pages, jeton, personne, t) }
+    fn fermer(jeton: str, personne: str) {
+        pages.with { mut p => p.billets.retain { b => b.jeton != jeton || b.personne != personne } }
+    }
+    fn reglages(personne: str) -> Option<Reglages> { pages.with { p => p.reglages.get_cloned(personne) } }
+    fn poser_reglages(personne: str, r: Reglages) {
+        pages.with { mut p => let _ = p.reglages.insert(personne.clone(), r.clone()) }
+    }
+    fn constater(cle: str, message: str, jusqu_a_ms: i64) -> bool { consigner(pages, cle, message, jusqu_a_ms) }
+    fn lever(cle: str) -> bool {
+        pages.with { mut p =>
+            let avant = p.ennuis.len()
+            p.ennuis.retain { e => e.constat.key != cle }
+            p.ennuis.len() < avant
+        }
+    }
+    fn constats(t: i64) -> Vec<Constat> {
+        pages.with { mut p =>
+            p.ennuis.retain { e => e.jusqu_a_ms > t }
+            [e.constat.clone() for e in p.ennuis]
+        }
+    }
+    fn noter_partie(oui: bool) { pages.with { mut p => p.partie = oui } }
+    fn partie() -> bool { pages.with { p => p.partie } }
+    fn noter_base(t: i64) { pages.with { mut p => p.base_ms = t } }
+    fn base_vivante(t: i64) -> bool { pages.with { p => t - p.base_ms < BASE_MUETTE_MS } }
+}

@@ -1,0 +1,284 @@
+.suite {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  font-size: var(--corps);
+  pointer-events: none;
+}
+.suite > * {
+  pointer-events: auto;
+}
+/* Le volet et la corde s'en vont avec le mur ; la liste du téléphone, elle, n'y tient pas. */
+.suite.debout.part {
+  opacity: 0;
+  transition: opacity 0.28s;
+}
+.volet,
+.brin-suite {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+.fenetre-pres {
+  position: absolute;
+  left: var(--film-x);
+  top: var(--film-y);
+  width: var(--film-l);
+  height: var(--film-h);
+  cursor: zoom-in;
+}
+.fenetre-pres:focus {
+  outline: none;
+}
+
+/* --- le volet : la fiche --- */
+.volet {
+  display: flex;
+  flex-direction: column;
+  padding: 2.7em 2.7em 2.3em;
+}
+.volet h2 {
+  font-size: 2.5em;
+  text-wrap: balance;
+}
+.volet h2.long {
+  font-size: 1.95em;
+}
+.volet .quoi,
+.volet .quand {
+  font-size: max(16px, 1.16em);
+  font-weight: 600;
+  line-height: 1.25;
+}
+.volet .quoi {
+  margin-top: 0.4em;
+}
+.volet .quand {
+  color: var(--chaux-2);
+}
+.volet .quand.direct {
+  color: var(--ampoule);
+}
+.volet .resume {
+  flex: 1;
+  min-height: 0;
+  margin: 0.8em 0 1.1em;
+  overflow: hidden;
+  font-size: max(16px, 1.12em);
+  line-height: 1.36;
+}
+.volet .resume p {
+  /* Des lignes entières, jamais une demi-ligne en bas. */
+  max-height: round(down, 100%, 1lh);
+  overflow: hidden auto;
+  scrollbar-width: none;
+  text-wrap: pretty;
+}
+.volet .resume .reste {
+  mask-image: linear-gradient(#000 calc(100% - 1.4lh), #0003);
+}
+.volet .rang {
+  flex-wrap: wrap;
+  row-gap: 0.6em;
+  margin-left: -0.1em;
+}
+.volet .rang .geste {
+  white-space: nowrap;
+}
+
+/* --- la corde : la ligne tombe pile sur celle que la scène éclaire --- */
+/* En plein jour le crépi est clair : une ombre au pied du mur garde les titres lisibles. */
+.brin-suite::before {
+  content: "";
+  position: absolute;
+  inset: 21% 0 -50vh;
+  background: linear-gradient(#1a0d0800, #1a0d08a0 15em);
+}
+.brin-cadre {
+  position: absolute;
+  inset: -34px 0 0;
+}
+.large .linge {
+  --pince: calc(var(--corps) * 0.8);
+  --large: 7em;
+  --poulie-y: calc(34px - 1.1em);
+}
+
+/* --- téléphone couché : peu de hauteur, on va au plus court --- */
+.couche .volet {
+  padding: 16px 18px 12px 22px;
+}
+.couche .volet h2,
+.couche .volet h2.long {
+  font-size: 24px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Sous les draps, il n'y a que l'heure : un titre long se lit ici ou nulle part. */
+.couche .volet h2.long {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 20px;
+  white-space: normal;
+}
+.couche .volet .quoi {
+  margin-top: 2px;
+}
+.couche .volet .resume {
+  margin: 4px 0 8px;
+  line-height: 1.25;
+}
+/* Serrées, deux rangées de boutons laissent encore une ligne au résumé. */
+.couche .volet .rang {
+  row-gap: 4px;
+}
+.couche .volet .rang .geste {
+  min-height: 44px;
+}
+.couche .linge-poulie {
+  display: none;
+}
+.couche .linge,
+.debout .linge {
+  --pince: 11px;
+}
+.couche .drap-dit span {
+  display: none;
+}
+
+/* --- téléphone debout : une liste --- */
+.liste {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(var(--film-y) + var(--film-h));
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--volet);
+  animation: liste-monte 0.32s var(--sortie);
+}
+@keyframes liste-monte {
+  from {
+    translate: 0 40px;
+    opacity: 0;
+  }
+}
+.liste header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px 8px 18px;
+}
+.liste header h2 {
+  font-size: 27px;
+  padding-top: 0.16em;
+}
+.liste ol {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0 0 max(14px, env(safe-area-inset-bottom));
+  list-style: none;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.liste li {
+  border-top: 1px solid #f6ead31f;
+}
+.liste li > button {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 10px 18px;
+}
+.liste img {
+  flex: none;
+  width: 104px;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  object-position: 50% 30%;
+  border-radius: 2px;
+}
+.liste .dit {
+  display: grid;
+  min-width: 0;
+  line-height: 1.18;
+}
+.liste .dit b {
+  font:
+    400 21px/1.05 Lalezar,
+    sans-serif;
+}
+.liste .dit .en-ce-moment {
+  color: var(--ampoule);
+}
+.liste .titre {
+  font-size: 18px;
+  font-weight: 700;
+}
+.liste .dit .quoi,
+.liste .fiche .quand {
+  color: var(--chaux-2);
+  font-size: 16px;
+}
+.liste .fiche .quand.direct {
+  color: var(--ampoule);
+}
+.liste li.ouvert {
+  background: #0a2340;
+}
+.liste li > button:focus {
+  outline: none;
+}
+.liste li > button:focus-visible {
+  outline: 3px solid var(--chaux);
+  outline-offset: -3px;
+}
+.liste .fiche {
+  padding: 0 18px 14px;
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  font-size: 17px;
+  line-height: 1.36;
+}
+.liste .fiche .geste {
+  margin-left: -0.6em;
+}
+
+@media (min-width: 600px) {
+  .liste header {
+    padding: 14px 24px 12px 28px;
+  }
+  .liste header h2 {
+    font-size: 36px;
+  }
+  .liste li > button {
+    gap: 22px;
+    padding: 14px 28px;
+  }
+  .liste img {
+    width: 168px;
+  }
+  .liste .dit b {
+    font-size: 28px;
+  }
+  .liste .titre {
+    font-size: 23px;
+  }
+  .liste .dit .quoi,
+  .liste .fiche,
+  .liste .fiche .quand {
+    font-size: 19px;
+  }
+  .liste .fiche {
+    padding: 0 28px 18px 218px;
+    max-width: 780px;
+  }
+}

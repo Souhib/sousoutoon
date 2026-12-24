@@ -1,0 +1,106 @@
+/// Ce que le reste de l'application sait de la vidéo. Tout le reste du paquet est interne.
+namespace video
+
+/// Une piste d'un fichier, telle que `ffprobe` la décrit. Rien ne vient de Jellyfin : lui demander
+/// `MediaSources` lui fait ouvrir chaque fichier (docs/architecture.md, décision 5).
+@derive(std.Json, Eq, Show)
+pub struct Piste {
+    /// Numéro de ffmpeg pour une piste interne ; 1000, 1001… pour un sous-titre externe.
+    pub index: i64,
+    /// `video`, `audio` ou `sous_titre`.
+    pub genre: str,
+    pub codec: str,
+    pub profondeur: i64 = 8,
+    pub largeur: i64 = 0,
+    pub hauteur: i64 = 0,
+    /// Proportions d'un pixel (« 64:45 »), `.None` s'il est carré.
+    pub pixel: Option<str> = .None,
+    /// Vrai pour une image SDR ; HDR10, HLG et Dolby Vision sont faux.
+    pub sdr: bool = true,
+    pub entrelace: bool = false,
+    pub rotation: i64 = 0,
+    /// Code du fichier (`fre`, `eng`…), `.None` si inconnu.
+    pub langue: Option<str> = .None,
+    pub nom: str = "",
+    pub externe: bool = false,
+    pub force: bool = false,
+    pub par_defaut: bool = false,
+    /// Sous-titre convertible en WebVTT (srt, ass…) ; faux pour les images (PGS, DVD).
+    pub texte: bool = false,
+    /// Fichier d'un sous-titre externe, sur notre montage. `.None` pour une piste interne.
+    pub chemin: Option<str> = .None,
+    /// Où finit un son qui se tait nettement avant l'image. 0 : aussi long qu'elle, ou on n'en sait rien.
+    pub fin_ms: i64 = 0,
+}
+
+/// Ce qu'il faut savoir d'un fichier pour le diffuser. Se range en JSON dans `fiches`.
+@derive(std.Json, Eq, Show)
+pub struct Source {
+    pub item: str,
+    /// Chemin sur NOTRE montage (`/mnt/nas-antenne/…`), pas celui que voit Jellyfin.
+    pub chemin: str,
+    pub conteneur: str,
+    pub duree_ms: i64,
+    pub pistes: Vec<Piste>,
+}
+
+@derive(Eq, Show)
+pub struct Demande {
+    pub personne: str,
+    pub chaine: str,
+    pub seq: i64,
+    pub source: Source,
+    pub position_ms: i64,
+    pub codecs: Vec<str>,
+    pub qualite: str,
+    /// Déjà choisies par l'appelant selon les réglages.
+    pub audio: Option<i64>,
+    pub incruste: Option<i64>,
+}
+
+@derive(Eq, Show)
+pub struct Ouverte { pub jeton: str, pub mode: str, pub position_ms: i64, pub duree_ms: i64 }
+
+pub enum Refus {
+    /// Trop de conversions en cours.
+    Complet,
+    /// Le fichier ne se lit pas : ni copie ni repli.
+    Illisible { detail: str },
+    /// Jeton inconnu, expiré, ou qui appartient à quelqu'un d'autre.
+    Perdue,
+    Invalide { detail: str },
+}
+
+/// Partagé entre les ouvriers HTTP et les tâches de fond.
+pub shareable service Regie {
+    /// Rend quand le premier segment est prêt (copie, sinon repli). Bloque : ouvrier seulement.
+    fn ouvrir(d: Demande) -> Ouverte fails { Refus }
+    /// Le texte de la liste HLS.
+    fn liste(jeton: str, personne: str) -> str fails { Refus }
+    /// Attend le fichier demandé et rend son chemin relatif au dossier `flux`, prêt pour Caddy.
+    fn fichier(jeton: str, personne: str, nom: str) -> str fails { Refus }
+    fn vie(jeton: str, personne: str, position_ms: i64, en_pause: bool) fails { Refus }
+    fn fin(jeton: str, personne: str)
+    /// Personnes distinctes par chaîne.
+    fn spectateurs() -> Map<str, u64>
+    fn partie_en_cours(oui: bool)
+    /// Un tour de ménage : suspendre, reprendre, arrêter, effacer. Toutes les secondes.
+    fn menage()
+    /// Tue tous les ffmpeg et vide le dossier. À l'arrêt, et au démarrage pour les restes.
+    fn arreter()
+}
+
+/// Une image fixe prise à un instant, et sa couleur moyenne en sRGB.
+@derive(Eq, Show)
+pub struct Prise { pub fichier: str, pub rouge: u8, pub vert: u8, pub bleu: u8 }
+
+/// Le résultat du contrôle d'un fichier avant sa diffusion.
+@derive(std.Json, Eq, Show)
+pub struct Controle {
+    pub lisible: bool,
+    pub detail: str,
+    /// Index (`Piste.index`) des sous-titres extraits en WebVTT.
+    pub sous_titres: Vec<i64>,
+    /// Le même fichier, où la fin de chaque son est maintenant mesurée.
+    pub source: Source,
+}

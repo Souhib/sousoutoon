@@ -1,0 +1,8 @@
+dist
+node_modules
+captures
+public
+package-lock.json
+# Données écrites par un outil, jamais à la main.
+outils/exemples/
+src/immeuble/mondes.json

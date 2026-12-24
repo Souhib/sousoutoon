@@ -1,0 +1,174 @@
+.rue {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden auto;
+  scrollbar-width: none;
+  overscroll-behavior: none;
+}
+.rue::-webkit-scrollbar {
+  display: none;
+}
+.rue[inert] {
+  pointer-events: none;
+}
+/* Ils ne défilent pas d'eux-mêmes : la caméra les porte, au même instant que le mur. */
+.textes {
+  position: sticky;
+  top: 0;
+  height: 0;
+  transform-origin: 0 0;
+  will-change: transform, opacity;
+  /* Avant que la scène ait dit où est le mur, ils s'empileraient tous dans le coin. */
+  visibility: hidden;
+}
+.ciel {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.1;
+  text-shadow: 0 1px 6px #0b1c26b0;
+}
+.ciel .horloge {
+  font-size: calc(38px * var(--k, 1));
+}
+.ciel .foule {
+  font-size: max(16px, calc(17px * var(--k, 1)));
+  margin-top: 0.15em;
+}
+.ciel .geste {
+  margin: 0.1em -0.9em 0 0;
+  font-size: max(16px, calc(16.5px * var(--k, 1)));
+}
+.clair .ciel {
+  color: #0a1c27;
+  text-shadow: none;
+}
+.fenetre {
+  position: absolute;
+  display: block;
+  color: var(--chaux);
+}
+.fenetre:focus {
+  outline: none;
+}
+.fenetre .nom {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  white-space: nowrap;
+  padding-top: 0.28em;
+  font-size: var(--nom);
+}
+.soleil .fenetre[data-chaine="dessins-animes"] .nom {
+  color: #130a03;
+}
+.fenetre .cadre {
+  position: absolute;
+  border-radius: 3px;
+  transition: box-shadow 0.16s var(--sortie);
+}
+.fenetre:focus-visible .cadre {
+  box-shadow:
+    0 0 0 4px var(--chaux),
+    0 0 0 7px #000b;
+}
+.fenetre .toile {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0.1em calc(var(--quand) * 0.8) 0;
+}
+.fenetre .titre {
+  font-weight: 700;
+  font-size: var(--titre);
+  line-height: 1.12;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Un titre long prend deux lignes, plus serrées, au lieu d'être coupé. */
+.fenetre .titre.long {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: max(16px, calc(var(--titre) * 0.74));
+  line-height: 1.06;
+  white-space: normal;
+  text-wrap: balance;
+}
+.fenetre.basse .titre.long {
+  display: block;
+  white-space: nowrap;
+}
+.fenetre .quand {
+  color: var(--chaux-2);
+  font-size: var(--quand);
+  line-height: 1.22;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.soleil .fenetre .quand {
+  color: var(--chaux);
+}
+.fenetre .etroit,
+.fenetre.courte .large {
+  display: none;
+}
+.fenetre.courte .etroit {
+  display: inline;
+}
+.fenetre .fil {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -3px;
+  height: 3px;
+  background: #d9c7a24d;
+}
+.fenetre .fil i {
+  position: absolute;
+  inset: 0;
+  background: #e8d8b6;
+  transform-origin: 0 0;
+}
+.fenetre .fil b {
+  position: absolute;
+  top: -4px;
+  width: 11px;
+  height: 11px;
+  margin-left: -5.5px;
+  border-radius: 50%;
+  background: var(--ampoule);
+  box-shadow: 0 1px 3px #000a;
+}
+
+/* Téléphone debout : l'heure et les voisins tiennent sur une ligne, au-dessus de l'enseigne. */
+.ciel.debout {
+  left: 0;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.6em;
+  padding: max(6px, env(safe-area-inset-top)) 12px 0 calc(24px * var(--k, 1));
+}
+.ciel.debout .horloge {
+  font-size: calc(24px * var(--k, 1));
+  padding-top: 0.12em;
+}
+.ciel.debout .foule {
+  margin: 0;
+}
+.ciel.debout .geste {
+  margin: 0 0 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+}
+.ciel.debout .geste span {
+  position: absolute;
+  clip-path: inset(50%);
+}

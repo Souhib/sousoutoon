@@ -1,0 +1,129 @@
+namespace antenne
+
+priv const VIDE: Images = Images { fond: .None, affiche: .None, logo: .None }
+
+priv fn brut(seq: i64, debut_ms: i64, fin_ms: i64) -> depot.Passage {
+    depot.Passage {
+        seq, debut_ms, fin_ms, item: "i$seq", titre: "t$seq", nom: .Some("Film $seq"), nom_titre: .None, resume: .None, annee: .None,
+        saison: .None, episode: .None, chemin: .None, images: .None, source: .None, controle: .None, essais: .None, sous_titres: .None,
+        titre_nom: .Some("Film $seq"), titre_original: .None, titre_resume: .None, titre_annee: .None, titre_genres: .None,
+        tmdb: .None, nom_fr: .None, resume_fr: .None, fr_ms: .None,
+    }
+}
+
+/// `n` programmes de 1 000 ms, à partir de 0.
+priv fn suite_de(chaine: str, n: i64) -> Vec<EnGrille> {
+    let s: Vec<EnGrille> = []
+    for i in 0..n {
+        let b = brut(i, i * 1_000, (i + 1) * 1_000)
+        s.push(EnGrille { vu: passage_de(chaine, b, VIDE.clone()), brut: b, prep: "p$i" })
+    }
+    s
+}
+
+priv fn cle_d_essai() -> std.crypto.SipKey { std.crypto.SipKey.from_bytes([1u8; 16]) }
+
+priv fn recus() -> Vec<(str, str)> needs { http.SseHub } {
+    [(d.frame.event.clone(), d.frame.id.clone()) for d in http.SseHub.drain_pending()]
+}
+
+test "état : l'abonné reçoit tout, puis les changements dans l'ordre, sans bavardage" {
+    provide { http.SseHub.MemoryWithKey(cle_d_essai(), http.SseHubConfig {}) } {
+        provide { Etat.EnMemoire(100) } {
+            assert Etat.antenne(0) is .None
+            Etat.poser("films", suite_de("films", 20), 0)
+            let conn = http.ConnId { slot: 1, gen: 1 }
+            Etat.abonner(conn, 0)
+            assert recus() == [("antenne", "101")]
+            let .Some(a) = Etat.antenne(500) else { fail Faux { detail: "pas d'antenne" } }
+            assert a.chaines.len() == 5 && a.version == 101 && a.chaines[3].passages.len() == 12
+
+            // La même grille, reposée : personne n'est dérangé.
+            Etat.poser("films", suite_de("films", 20), 500)
+            assert !Etat.avancer(999)
+            assert recus().is_empty()
+
+            // À la milliseconde de la fin, le suivant est à l'antenne.
+            assert Etat.prochaine_fin() == .Some(1_000)
+            assert Etat.avancer(1_000)
+            assert recus() == [("chaine", "102")]
+            let .Some(p) = Etat.programme("films", .None, 1_000) else { fail Faux { detail: "rien à l'antenne" } }
+            assert p.vu.seq == 1
+            assert Etat.programme("films", .Some(7), 1_000) is .Some(_)
+            assert Etat.programme("films", .Some(0), 1_000) is .None
+            assert Etat.programme("series", .None, 1_000) is .None
+        }
+    }
+}
+
+priv fn fixe_a(t: i64) -> Option<Fixe> needs { Etat } { if Etat.antenne(t) is .Some(a) { a.chaines[3].fixe.clone() } else { .None } }
+
+test "état : une image fixe disparaît avec son programme, ou quand elle est trop vieille" {
+    provide { http.SseHub.MemoryWithKey(cle_d_essai(), http.SseHubConfig {}) } {
+        provide { Etat.EnMemoire(0) } {
+            let longue: Vec<EnGrille> = []
+            for i in [0i64, 1, 2] {
+                let b = brut(i, i * 100_000, (i + 1) * 100_000)
+                longue.push(EnGrille { vu: passage_de("films", b, VIDE.clone()), brut: b, prep: "p" })
+            }
+            Etat.poser("films", longue, 0)
+            let f = Fixe { url: "/fixes/films-10.webp", prise_ms: 10, couleur: [1u8, 2u8, 3u8] }
+            // Prise pour un programme qui n'est plus celui à l'antenne : ignorée.
+            Etat.poser_fixe("films", 1, f)
+            assert fixe_a(20) is .None
+            Etat.poser_fixe("films", 0, f)
+            assert fixe_a(20) == .Some(f.clone())
+            assert fixe_a(56_000) is .None
+            Etat.poser_fixe("films", 0, Fixe { url: "/fixes/films-99000.webp", prise_ms: 99_000, couleur: [0u8, 0u8, 0u8] })
+            assert Etat.avancer(100_000)
+            assert fixe_a(100_000) is .None
+        }
+    }
+}
+
+test "état : les spectateurs ne s'annoncent que s'ils changent" {
+    provide { http.SseHub.MemoryWithKey(cle_d_essai(), http.SseHubConfig {}) } {
+        provide { Etat.EnMemoire(0) } {
+            let m: Map<str, u64> = Map.new()
+            let _ = m.insert("series", 2)
+            assert Etat.poser_spectateurs(m)
+            assert !Etat.poser_spectateurs(m)
+            assert Etat.poser_spectateurs(Map.new())
+        }
+    }
+}
+
+test "carnet : une séance n'ouvre qu'à sa personne, et les ennuis se lèvent" {
+    provide { Carnet.EnMemoire } {
+        Carnet.ouvrir("j1", "alice", "prep1", 0)
+        assert Carnet.seance("j1", "alice", 10) == .Some("prep1")
+        assert Carnet.seance("j1", "bob", 10) is .None
+        Carnet.fermer("j1", "bob")
+        assert Carnet.seance("j1", "alice", 10) is .Some(_)
+        // Onze minutes sans nouvelles : oubliée à l'ouverture suivante.
+        Carnet.ouvrir("j2", "bob", "prep2", 660_020)
+        assert Carnet.seance("j1", "alice", 660_020) is .None
+
+        assert Carnet.constater("base_muette", "un", SANS_FIN)
+        assert !Carnet.constater("base_muette", "deux", SANS_FIN)
+        assert Carnet.constater("conversions_saturees", "trop", 1_000)
+        assert Carnet.constats(500).len() == 2
+        let reste = Carnet.constats(1_000)
+        assert reste.len() == 1 && reste[0].message == "deux"
+        assert Carnet.lever("base_muette") && !Carnet.lever("base_muette")
+    }
+}
+
+test "images fixes : le nom porte l'heure, la moitié du temps au plus, les vieilles s'effacent" {
+    assert heure_du_nom("dessins-animes-1735000000000.webp") == .Some(1_735_000_000_000)
+    for mauvais in ["", "films.webp", "films-12.png", "x-.webp", "-.webp", "é-9é.webp"] { assert heure_du_nom(mauvais) is .None }
+    assert repos(300, false) == 1_700 && repos(5_000, false) == 5_000
+    assert repos(300, true) == 300 && repos(0, true) == 100
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/c/fixes")?
+        for nom in ["films-10000.webp", "films-80000.webp", "reste.tmp"] { std.sys.Fs.write("/c/fixes/$nom", [])? }
+        effacer_les_vieilles(lieux_d_essai(), 100_000)
+        let restent = [f.name.clone() for f in std.sys.Fs.list("/c/fixes")?]
+        assert restent == ["films-80000.webp"]
+    }
+}

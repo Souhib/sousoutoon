@@ -1,0 +1,212 @@
+/// Ce que contient un fichier : ses pistes, sa durée, et les sous-titres rangés à côté de lui.
+///
+/// `ffprobe` le lit, borné en temps et en taille. Rien n'est demandé à Jellyfin (docs/architecture.md,
+/// décision 5).
+namespace video
+
+/// Premier numéro d'un sous-titre externe : ffmpeg ne les compte pas.
+priv const EXTERNES: i64 = 1000
+priv const DELAI_SONDE_MS: u64 = 10_000
+priv const PLAFOND_SONDE: u64 = 1_048_576
+
+@derive(std.Json)
+struct Sonde { streams: Vec<SondePiste>, format: SondeFormat }
+
+@derive(std.Json)
+struct SondeFormat { format_name: Option<str>, duration: Option<str> }
+
+@derive(std.Json)
+struct SondePiste {
+    index: i64,
+    codec_name: Option<str>,
+    codec_type: Option<str>,
+    width: Option<i64>,
+    height: Option<i64>,
+    sample_aspect_ratio: Option<str>,
+    pix_fmt: Option<str>,
+    field_order: Option<str>,
+    color_transfer: Option<str>,
+    disposition: Option<SondeRoles>,
+    tags: Option<SondeTitres>,
+    side_data_list: Option<Vec<SondeAnnexe>>,
+}
+
+@derive(std.Json, Copy)
+struct SondeRoles { default: i64 = 0, forced: i64 = 0, attached_pic: i64 = 0 }
+
+/// ffprobe garde la casse du fichier.
+@derive(std.Json)
+struct SondeTitres {
+    language: Option<str>,
+    @std.Json(rename: "LANGUAGE") langue: Option<str>,
+    title: Option<str>,
+    @std.Json(rename: "DURATION") duree: Option<str>,
+}
+
+@derive(std.Json)
+struct SondeAnnexe { side_data_type: Option<str>, rotation: Option<f64> }
+
+/// Lit les pistes de `chemin`. Illisible, ou sans image : `Refus.Illisible`.
+pub fn examiner(item: str, chemin: str) -> Source needs { Processus, std.sys.Fs } fails { Refus } {
+    let piste = "stream=index,codec_name,codec_type,width,height,sample_aspect_ratio,pix_fmt,field_order,color_transfer"
+    let details = "stream_disposition=default,forced,attached_pic:stream_tags=language,title,DURATION"
+    let reste = "stream_side_data=side_data_type,rotation:format=format_name,duration"
+    let args: Vec<str> = ["ffprobe", "-v", "error", "-of", "json=compact=1", "-show_entries", "$piste:$details:$reste", "-i", chemin.clone()]
+    let brut = Processus.capturer(args, PLAFOND_SONDE, DELAI_SONDE_MS) catch { Panne { detail } => fail Refus.Illisible { detail: "examen impossible : $detail" } }
+    let s = lire_sonde(item, chemin, brut)?
+    // Sans la liste du dossier, on n'a que les pistes du fichier : c'est déjà diffusable.
+    let dossier = std.path.parent(chemin) catch { std.NotFound => return s }
+    let noms: Vec<str> = []
+    for e in (std.sys.Fs.list(dossier) catch { std.sys.IoError { .. } => return s }) { noms.push(e.name.clone()) }
+    for p in sous_titres_voisins(chemin, noms) { s.pistes.push(p.clone()) }
+    s
+}
+
+priv fn entier_ms(s: f64) -> i64 { if s > 0.0 && s < 5_184_000.0 { (s * 1000.0 + 0.5).to_i64() } else { 0 } }
+
+/// En dessous, un son plus court que l'image n'est qu'un arrondi : ffmpeg le complète tout seul.
+priv const SILENCE_MIN_MS: i64 = 5_000
+
+/// La fin d'un son, si elle tombe assez avant celle de l'image pour qu'il faille s'en occuper ; sinon 0.
+fn fin_utile(fin_ms: i64, duree_ms: i64) -> i64 { if fin_ms > 0 && fin_ms + SILENCE_MIN_MS <= duree_ms { fin_ms } else { 0 } }
+
+/// `01:02:03.500000000`, comme l'écrit mkvmerge. 0 si ce n'est pas une durée.
+pub fn duree_ecrite(t: str) -> i64 {
+    let p = t.split(":")
+    if p.len() != 3 { return 0 }
+    let h = std.num.parse_u64(p[0]) ?? 9999
+    let m = std.num.parse_u64(p[1]) ?? 9999
+    let s = std.num.parse_f64(p[2]) ?? 9999.0
+    if h > 999 || m > 59 || !(s >= 0.0 && s < 60.0) { return 0 }
+    (h.to_i64() * 3600 + m.to_i64() * 60) * 1000 + entier_ms(s)
+}
+
+priv fn profondeur(pix_fmt: str) -> i64 {
+    for (motif, bits) in [("p10", 10i64), ("p12", 12), ("p14", 14), ("p16", 16), ("10le", 10), ("12le", 12)] {
+        if pix_fmt.contains(motif) { return bits }
+    }
+    8
+}
+
+/// « 64:45 », ou `.None` si le pixel est carré ou inconnu (« 0:1 »).
+priv fn pixel_ecrit(t: str) -> Option<str> {
+    let p = t.split(":")
+    if p.len() != 2 { return .None }
+    let l = std.num.parse_u64(p[0]) ?? 0
+    let h = std.num.parse_u64(p[1]) ?? 0
+    if l == h || l == 0 || h == 0 || l > 65_535 || h > 65_535 { .None } else { .Some("$l:$h") }
+}
+
+/// Une piste utile, ou `.None` : police jointe, affiche, données.
+priv fn piste_sondee(p: SondePiste) -> Option<Piste> {
+    let codec = p.codec_name ?? ""
+    let genre = match p.codec_type ?? "" {
+        "video" => "video",
+        "audio" => "audio",
+        "subtitle" => "sous_titre",
+        _ => return .None,
+    }
+    let roles = p.disposition ?? SondeRoles {}
+    if codec.is_empty() || roles.attached_pic != 0 || codec == "mjpeg" || codec == "png" { return .None }
+    let titres = p.tags ?? SondeTitres { language: .None, langue: .None, title: .None, duree: .None }
+    let langue = (titres.language ?? titres.langue ?? "").trim()
+    let transfert = p.color_transfer ?? ""
+    let sdr = transfert != "smpte2084" && transfert != "arib-std-b67"
+    let rotation: i64 = 0
+    for a in p.side_data_list ?? [] {
+        let quoi = a.side_data_type ?? ""
+        if quoi.contains("DOVI") { sdr = false }
+        if a.rotation is .Some(r) && r > -361.0 && r < 361.0 { rotation = r.to_i64() }
+    }
+    let trames = p.field_order ?? ""
+    let image = genre == "video"
+    let fin_ms = if genre == "audio" { duree_ecrite(titres.duree ?? "") } else { 0 }
+    .Some(Piste {
+        index: p.index, genre, codec: codec.clone(),
+        profondeur: if image { profondeur(p.pix_fmt ?? "") } else { 8 },
+        largeur: p.width ?? 0, hauteur: p.height ?? 0, pixel: pixel_ecrit(p.sample_aspect_ratio ?? ""), sdr: !image || sdr,
+        entrelace: trames == "tt" || trames == "bb" || trames == "tb" || trames == "bt",
+        rotation,
+        langue: if langue.is_empty() || langue == "und" { .None } else { .Some(langue) },
+        nom: (titres.title ?? "").trim(),
+        force: roles.forced != 0, par_defaut: roles.default != 0,
+        texte: codec == "subrip" || codec == "ass" || codec == "ssa" || codec == "webvtt" || codec == "mov_text" || codec == "text",
+        fin_ms,
+    })
+}
+
+/// De la réponse de `ffprobe` à une `Source`, sans les sous-titres voisins.
+pub fn lire_sonde(item: str, chemin: str, brut: [u8]) -> Source fails { Refus } {
+    let sonde = std.json.decode_bytes<Sonde>(brut) catch {
+        std.json.Bad { .. } => fail Refus.Illisible { detail: "réponse de ffprobe incompréhensible" },
+    }
+    let nom = sonde.format.format_name ?? ""
+    let conteneur = if nom.contains("matroska") { "mkv" } else if nom.contains("mp4") { "mp4" } else { nom.split(",").get_cloned(0) ?? "" }
+    let duree_ms = entier_ms(std.num.parse_f64(sonde.format.duration ?? "") ?? 0.0)
+    if duree_ms == 0 { fail Refus.Illisible { detail: "durée inconnue" } }
+    let pistes: Vec<Piste> = []
+    let image = false
+    for p in sonde.streams {
+        let .Some(q) = piste_sondee(p) else { continue }
+        if q.genre == "video" {
+            // Une seule image se diffuse : la première vraie.
+            if image { continue }
+            image = true
+            // La musique de fin dépasse parfois l'image d'une minute : le programme finit avec l'image.
+            let vue = match p.tags { .Some(t) => duree_ecrite(t.duree ?? ""), .None => 0 }
+            if vue < duree_ms && vue > duree_ms / 2 { duree_ms = vue }
+        }
+        pistes.push(q.clone())
+    }
+    if !image { fail Refus.Illisible { detail: "aucune image dans ce fichier" } }
+    // Une étiquette absurde couperait un son entier : comme pour l'image, on ne la croit pas. Le contrôle mesurera.
+    for p in mut pistes { p.fin_ms = if p.fin_ms > duree_ms / 2 { fin_utile(p.fin_ms, duree_ms) } else { 0 } }
+    Source { item: item.clone(), chemin: chemin.clone(), conteneur, duree_ms, pistes }
+}
+
+/// Codes de langue des noms de fichiers, et mots français courants qui en tiennent lieu.
+priv const CODES: str = " fr fre fra en eng ja jpn es spa de ger deu it ita pt por ru rus zh chi zho ko kor ar ara nl dut nld pl pol sv swe no nor nb da dan fi fin tr tur el gre ell he heb hi hin hu hun cs cze ces ro rum ron uk ukr vi vie th tha id ind ca cat bg bul hr hrv sr srp sk slo slk sl slv et est lv lav lt lit fa per fas ms may msa is ice isl ta tam te tel "
+
+/// Les sous-titres rangés à côté de la vidéo : même nom, puis la langue et ses précisions
+/// (`Titre.fr.forced.srt`). `noms` : le contenu du dossier, trié.
+pub fn sous_titres_voisins(chemin: str, noms: [str]) -> Vec<Piste> {
+    let r: Vec<Piste> = []
+    let dossier = std.path.parent(chemin) ?? "."
+    let fichier = std.path.file_name(chemin) ?? ""
+    let bouts = fichier.split(".")
+    if bouts.len() < 2 { return r }
+    let racine = std.text.join(bouts.slice(0, bouts.len() - 1), ".")
+    for nom in noms {
+        let suite = std.text.strip_prefix(nom, racine) ?? ""
+        // Un point tout de suite après : « Film 2.srt » n'est pas un sous-titre de « Film ».
+        if !suite.starts_with(".") { continue }
+        let mots = std.text.lower(suite).split(".")
+        let codec = match mots[mots.len() - 1] {
+            "srt" => "subrip",
+            "ass" | "ssa" => "ass",
+            "vtt" => "webvtt",
+            _ => continue,
+        }
+        let p = Piste {
+            index: EXTERNES + r.len().to_i64(), genre: "sous_titre", codec, externe: true, texte: true,
+            chemin: .Some("$dossier/$nom"),
+        }
+        let precisions: Vec<str> = []
+        for i in 1..mots.len() - 1 {
+            let m = mots[i].trim()
+            let code = m.split("-").get_cloned(0) ?? ""
+            if m.is_empty() { continue }
+            if m == "forced" || m == "foreign" || m == "force" || m == "forces" { p.force = true }
+            else if m == "default" { p.par_defaut = true }
+            else if m == "sdh" || m == "cc" || (m == "hi" && p.langue is .Some(_)) { precisions.push("SDH") }
+            else if p.langue is .None && CODES.contains(" $code ") {
+                p.langue = .Some(code.clone())
+                if m != code { precisions.push(m) }
+            } else if p.langue is .None && (m == "french" || m == "vostfr" || m == "vf") { p.langue = .Some("fre") }
+            else { precisions.push(m) }
+        }
+        p.nom = std.text.join(precisions, " ")
+        r.push(p)
+    }
+    r
+}

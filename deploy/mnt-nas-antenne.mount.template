@@ -1,0 +1,16 @@
+# Installé par deploy/install-release.sh sous le nom que systemd exige :
+# mnt-nas\x2dantenne.mount. Ne pas modifier sur le serveur.
+[Unit]
+Description=Médiathèque du NAS pour sousoutoon+ (lecture seule)
+
+# Un montage à nous, même si la machine en a déjà un du même partage. Un montage
+# ordinaire (« hard ») attend sans fin un NAS qui se tait, et ses lecteurs avec lui.
+#   soft          un NAS éteint rend une erreur au lieu de figer ffmpeg
+#   nosharecache  ses propres inodes et verrous, rien de commun avec l'autre montage
+#   nolock        lecture seule : aucun verrou à demander au NAS
+[Mount]
+What=@NAS_SOURCE@
+Where=/mnt/nas-antenne
+Type=nfs
+Options=ro,vers=3,proto=tcp,nconnect=4,nolock,nosharecache,soft,timeo=100,retrans=3,noatime,actimeo=600,nosuid,nodev,noexec
+TimeoutSec=60

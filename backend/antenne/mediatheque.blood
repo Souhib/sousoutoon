@@ -1,0 +1,109 @@
+/// Le client de Jellyfin. On ne lui demande QUE ce qui vient de sa base : `MediaSources` et
+/// `MediaStreams` lui font ouvrir chaque fichier. C'est long, et un NAS qui se tait bloque ses fils
+/// (docs/architecture.md, décision 5).
+namespace antenne
+
+priv const PAR_PAGE: u64 = 500
+priv const CHAMPS: str = "Path,ProviderIds,Overview,Genres,OriginalTitle"
+
+/// Où joindre Jellyfin, avec quelle clé, et où chaque chaîne y puise. Pas de `Show` : la clé ne doit jamais finir dans un journal.
+pub struct Acces { priv base: str, priv cle: str, priv bibliotheques: Map<str, str> }
+
+pub fn Acces.new(base: str, cle: str, bibliotheques: Map<str, str>) -> Acces {
+    Acces { base: base.clone(), cle: cle.clone(), bibliotheques: bibliotheques.clone() }
+}
+
+/// La bibliothèque d'une chaîne. Jamais vide : sans `ParentId`, Jellyfin rendrait tout ce qu'il a.
+pub fn Acces.bibliotheque(a: Acces, chaine: str) -> str fails { Panne } {
+    let .Some(b) = a.bibliotheques.lookup(chaine) else { fail Panne.Illisible { detail: "bibliothèque inconnue" } }
+    b
+}
+
+/// Ce qui a raté, sans adresse ni en-tête : ça part au journal.
+@derive(Eq, Show)
+pub enum Panne { TropLent, Refuse { statut: u16 }, Muet { detail: str }, Illisible { detail: str }, Incomplet { recus: u64, annonces: u64 } }
+
+priv fn panne_de(e: http.ClientError) -> Panne {
+    match e {
+        .Request { kind, .. } => match kind {
+            .Timeout { .. } => Panne.TropLent,
+            .Connect { .. } => Panne.Muet { detail: "connexion refusée" },
+            _ => Panne.Muet { detail: "échange interrompu" },
+        },
+        .Response { status, kind, .. } => match kind {
+            .Status => Panne.Refuse { statut: status },
+            _ => Panne.Illisible { detail: "réponse incomprise" },
+        },
+    }
+}
+
+priv fn Acces.envoyer(a: Acces, move r: http.ClientRequest, delai_ms: u64) -> http.ClientResponse needs { http.Client } fails { Panne } {
+    let jeton = a.cle
+    let pret = (r.with_header("Authorization", "MediaBrowser Token=\"$jeton\"") catch { _ => fail Panne.Illisible { detail: "clé mal formée" } })
+        .with_timeout(http.ClientTimeout { connect_ms: 2_000, headers_ms: delai_ms, idle_ms: delai_ms, total_ms: delai_ms })
+        .with_max_response_bytes(32 * 1024 * 1024)
+    try { http.Client.execute(pret)?.filter_status_ok()? } catch { e => fail panne_de(e) }
+}
+
+/// Une bibliothèque entière, page par page. Tout ou rien : un catalogue tronqué ferait croire que des
+/// titres ont été retirés.
+pub fn Acces.lister(a: Acces, bibliotheque: str, genre: str, filtre: str) -> Vec<jellyfin.Element> needs { http.Client } fails { Panne } {
+    let tout: Vec<jellyfin.Element> = []
+    loop {
+        let debut = tout.len()
+        let chemin = "/Items?ParentId=$bibliotheque&IncludeItemTypes=$genre&Recursive=true&SortBy=SortName&EnableUserData=false&Fields=$CHAMPS&StartIndex=$debut&Limit=$PAR_PAGE$filtre"
+        let rep = a.envoyer(http.ClientRequest.get("${a.base}$chemin"), 30_000)?
+        let page = jellyfin.Page.lire(std.bytes.to_str(rep.body) ?? "") catch { std.json.Bad { at, .. } => fail Panne.Illisible { detail: "JSON, octet $at" } }
+        let recus = page.items.len()
+        let annonces = page.total_record_count
+        for e in move page.items { tout.push(e) }
+        if tout.len() >= annonces { return tout }
+        if recus == 0 { fail Panne.Incomplet { recus: tout.len(), annonces } }
+    }
+}
+
+/// Une image, réduite et convertie par Jellyfin. N'appeler que si l'image n'est pas à côté du fichier.
+pub fn Acces.image(a: Acces, genre: str, vue: Vue, largeur: u64) -> Vec<u8> needs { http.Client } fails { Panne } {
+    let rep = a.envoyer(http.ClientRequest.get("${a.base}/Items/${vue.item}/Images/$genre?tag=${vue.etiquette}&maxWidth=$largeur&quality=85&format=Webp"), 15_000)?
+    let http.ClientResponse { body, .. } = move rep
+    if !est_webp(body) { fail Panne.Illisible { detail: "ce n'est pas du webp" } }
+    body
+}
+
+/// Un webp commence par « RIFF », sa taille sur quatre octets, puis « WEBP ».
+pub fn est_webp(octets: [u8]) -> bool {
+    octets.len() > 16 && octets[0..4].eq(b"RIFF") && octets[8..12].eq(b"WEBP")
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct Infos {
+    name: str,
+    year: Option<i64>,
+    provider_ids: jellyfin.Fournisseurs,
+    metadata_language: str,
+    metadata_country_code: str,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct Recherche { search_info: Infos, item_id: str, search_provider_name: str, include_disabled_providers: bool }
+
+/// Ce qu'il faut pour chercher un titre en français.
+pub struct ATraduire { pub serie: bool, pub item: str, pub nom: str, pub annee: Option<i64>, pub tmdb: str }
+
+/// Le titre et le résumé français d'après TMDB, par le fournisseur de Jellyfin. Ne change rien chez
+/// lui : c'est le bouton « Identifier » sans la validation.
+pub fn Acces.chercher_francais(a: Acces, t: ATraduire) -> Option<jellyfin.Trouve> needs { http.Client } fails { Panne } {
+    let genre = if t.serie { "Series" } else { "Movie" }
+    let demande = Recherche {
+        search_info: Infos {
+            name: t.nom.clone(), year: t.annee, provider_ids: jellyfin.Fournisseurs { tmdb: .Some(t.tmdb.clone()) },
+            metadata_language: "fr", metadata_country_code: "FR",
+        },
+        item_id: t.item.clone(), search_provider_name: "TheMovieDb", include_disabled_providers: true,
+    }
+    let rep = a.envoyer(http.ClientRequest.post("${a.base}/Items/RemoteSearch/$genre").with_json(demande), 15_000)?
+    let trouves: Vec<jellyfin.Trouve> = rep.json<Vec<jellyfin.Trouve>>() catch { e => fail panne_de(e) }
+    trouves.get_cloned(0)
+}

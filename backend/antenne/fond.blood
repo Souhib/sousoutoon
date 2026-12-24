@@ -1,0 +1,249 @@
+/// Les tâches de fond. Chacune boucle jusqu'à l'arrêt, et aucune n'attend les autres : une lecture
+/// longue ne retarde pas un changement de programme.
+namespace antenne
+
+/// Un fichier renommé ou réparé change d'identifiant : l'ancien reste annoncé jusqu'à la lecture suivante, et ne se lit
+/// plus. Le tour demande une seconde à Jellyfin, et rien à la base si rien n'a changé.
+priv const CATALOGUE_MS: i64 = 900_000
+priv const CATALOGUE_REESSAI_MS: i64 = 300_000
+/// Pendant une partie, le catalogue peut attendre, mais pas plus longtemps.
+priv const CATALOGUE_PARTIE_MS: i64 = 21_600_000
+priv const GRILLE_MS: i64 = 60_000
+priv const BALAYAGE_MS: i64 = 10_000
+/// Pendant une partie, la machine a mieux à faire que des images fixes.
+priv const PAS_PARTIE_MS: i64 = 10_000
+priv const GARDER_PREP_MS: i64 = 604_800_000
+
+/// Ce dont les tâches ont besoin. La clé de Jellyfin est dans `acces`, donc pas de `Show`. `salles` : voir `partie_de_jeu`.
+pub struct Chantier { pub acces: Acces, pub lieux: Lieux, pub salles: str }
+
+/// Met la base à jour et rend le secret des noms de fichiers. Attend la base le temps qu'il faut.
+/// `.None` : l'application s'arrête.
+priv fn ouvrir_la_base() -> Option<str> needs { Carnet, sql.Db, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    loop {
+        try {
+            let n = depot.migrer()?
+            if n > 0 { dire("base : $n migrations appliquées") }
+            for d in definitions() { let _ = depot.graine(d.id)? }
+            let sel = depot.secret("noms")?
+            retablir("base_muette")
+            return .Some(sel)
+        } catch {
+            std.os.Errno { .. } => dire("base : plus de hasard"),
+            e => base_en_panne(e),
+        }
+        if !dormir(1_000) { return .None }
+    }
+}
+
+/// À la milliseconde où un programme finit, le suivant est annoncé.
+priv fn tenir_l_horloge(poignee: http.ServerHandle) needs { Etat, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        let t = depot.maintenant_ms()
+        if Etat.avancer(t) { poignee.wake() }
+        // Une seconde au plus : la grille a pu être refaite, et l'horloge de la machine recalée.
+        let attente = std.num.clamp((Etat.prochaine_fin() ?? t + 1_000) - t, 1, 1_000)
+        if !dormir(attente) { return }
+    }
+}
+
+priv fn tenir_la_grille(sel: str, l: Lieux, poignee: http.ServerHandle)
+    needs { Etat, Carnet, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+{
+    let suivant: i64 = 0
+    loop {
+        let t = depot.maintenant_ms()
+        if Etat.grille_demandee() || est_l_heure(t, suivant, GRILLE_MS) {
+            // Base muette : on la redemande vite, la grille en mémoire tient en attendant.
+            suivant = t + (if tour_grille(sel, l) { GRILLE_MS } else { 2_000 })
+            poignee.wake()
+        }
+        if !dormir(500) { return }
+    }
+}
+
+/// Les sous-titres des programmes qu'on ne peut plus ouvrir.
+priv fn ranger_prep(sel: str, l: Lieux) needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let utiles: Map<str, bool> = Map.new()
+    for item in depot.items_depuis(depot.maintenant_ms() - GARDER_PREP_MS)? { let _ = utiles.insert(nom_cache(sel, "prep:$item"), true) }
+    for f in std.sys.Fs.list("${l.cache}/prep") ?? [] {
+        if !utiles.contains(f.name) { std.sys.Fs.remove_tree("${l.cache}/prep/${f.name}") ?? () }
+    }
+}
+
+/// Faut-il relire le catalogue ? `age_ms` : le temps passé depuis la dernière lecture, `bon` si elle a réussi. Un âge
+/// négatif : l'horloge de la machine a été corrigée en arrière, et l'on ne sait plus.
+priv fn catalogue_a_relire(age_ms: i64, bon: bool, partie: bool) -> bool {
+    let delai = if partie { CATALOGUE_PARTIE_MS } else if bon { CATALOGUE_MS } else { CATALOGUE_REESSAI_MS }
+    age_ms < 0 || age_ms >= delai
+}
+
+priv fn tenir_le_catalogue(c: Chantier, sel: str)
+    needs { Etat, Carnet, http.Client, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+{
+    let releve = Releve.vierge()
+    loop {
+        let bon = tour_catalogue(c.acces, mut releve)
+        Etat.demander_grille()
+        ranger_prep(sel, c.lieux) ?? ()
+        let fin = depot.maintenant_ms()
+        while !catalogue_a_relire(depot.maintenant_ms() - fin, bon, Carnet.partie()) { if !dormir(15_000) { return } }
+    }
+}
+
+/// Un tour : regarder si des fichiers ont changé quand c'est l'heure (`revue`), puis un geste de préparation. Les deux se
+/// suivent dans la même tâche, jamais ensemble : l'un oublie ce que l'autre écrit. Rend le temps à attendre ensuite.
+priv fn tour_de_preparation(c: Chantier, sel: str, mut echecs: Echecs, mut revue: i64) -> i64
+    needs { Etat, Carnet, Atelier, http.Client, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+{
+    let t = depot.maintenant_ms()
+    echecs.oublier_les_vieux(t)
+    if est_l_heure(t, revue, SUIVI_MS) {
+        suivre_les_fichiers(sel, c.lieux, mut echecs)
+        revue = depot.maintenant_ms() + SUIVI_MS
+    }
+    preparer(c.acces, sel, c.lieux, mut echecs)
+}
+
+priv fn tenir_la_preparation(c: Chantier, sel: str, poignee: http.ServerHandle)
+    needs { Etat, Carnet, Atelier, http.Client, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+{
+    let echecs = Echecs.aucun()
+    let revue: i64 = 0
+    loop {
+        let attente = tour_de_preparation(c, sel, mut echecs, mut revue)
+        poignee.wake()
+        if !dormir(attente) { return }
+    }
+}
+
+priv fn tenir_les_controles(sel: str, l: Lieux)
+    needs { Etat, Carnet, Atelier, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+{
+    let echecs = Echecs.aucun()
+    loop {
+        echecs.oublier_les_vieux(depot.maintenant_ms())
+        // Pendant une partie, pas de lecture de fond : elle dispute le réseau et le disque du NAS.
+        let attente = if Carnet.partie() { 15_000 } else { controler(sel, l, mut echecs) }
+        if !dormir(attente) { return }
+    }
+}
+
+priv fn tenir_les_fixes(l: Lieux, poignee: http.ServerHandle)
+    needs { Etat, Carnet, Atelier, http.SseHub, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+{
+    let chaines = definitions()
+    let rang: u64 = 0
+    let au_calme = true
+    let balayage: i64 = 0
+    loop {
+        let t = depot.maintenant_ms()
+        if est_l_heure(t, balayage, BALAYAGE_MS) {
+            effacer_les_vieilles(l, t)
+            balayage = t + BALAYAGE_MS
+        }
+        if http.SseHub.subscriber_count(SUJET) == 0 {
+            au_calme = true
+            rang = 0
+            if !dormir(250) { return }
+            continue
+        }
+        // Le premier tour va vite : quelqu'un vient d'arriver et la façade est vide.
+        if au_calme && rang >= chaines.len() { au_calme = false }
+        photographier_chaine(chaines[rang % chaines.len()].id, l)
+        rang += 1
+        poignee.wake()
+        if !dormir(if Carnet.partie() { PAS_PARTIE_MS } else { repos(depot.maintenant_ms() - t, au_calme) }) { return }
+    }
+}
+
+/// Chaque seconde : le ménage des passes, et le nombre de spectateurs.
+priv fn veiller(poignee: http.ServerHandle) needs { Etat, video.Regie, std.tasks.Tasks } {
+    loop {
+        video.Regie.menage()
+        if Etat.poser_spectateurs(video.Regie.spectateurs()) { poignee.wake() }
+        if !dormir(1_000) { return }
+    }
+}
+
+@derive(std.Json, Copy)
+priv struct Salle { ouverte: bool = false }
+
+/// Le pouls de la base, pour que `/api/health` réponde sans l'attendre. Elle revient : la grille
+/// repart tout de suite.
+priv fn tater_la_base() needs { Etat, Carnet, sql.Db, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    loop {
+        try {
+            let _ = sql"SELECT 1".scalar<i64>()?
+            let t = depot.maintenant_ms()
+            if !Carnet.base_vivante(t) { Etat.demander_grille() }
+            Carnet.noter_base(t)
+        } catch {
+            e => {
+                Carnet.noter_base(0)
+                base_en_panne(e)
+            },
+        }
+        if !dormir(2_000) { return }
+    }
+}
+
+/// Une partie de jeu en streaming est-elle en cours sur la même machine ? `.None` : pas de réponse, on garde la dernière
+/// connue. Le service de jeu rend la liste de ses salles, `[{ "ouverte": true }]`. Sans adresse, il n'y en a pas.
+priv fn partie_de_jeu(adresse: str) -> Option<bool> needs { http.Client } {
+    if adresse.is_empty() { return .Some(false) }
+    let demande = http.ClientRequest.get(adresse)
+        .with_timeout(http.ClientTimeout { connect_ms: 1_000, headers_ms: 3_000, idle_ms: 3_000, total_ms: 3_000 })
+        .with_max_response_bytes(1_048_576)
+    let salles: Option<Vec<Salle>> = try { http.Client.execute(demande)?.filter_status_ok()?.json<Vec<Salle>>()? }
+    if salles is .Some(s) { .Some(s.any({ x => x.ouverte })) } else { .None }
+}
+
+/// Toutes les quinze secondes : quelqu'un joue-t-il ? Et chaque minute : le NAS répond-il ?
+priv fn sonder(c: Chantier) needs { Carnet, Atelier, video.Regie, http.Client, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let tour: u64 = 0
+    loop {
+        if partie_de_jeu(c.salles) is .Some(oui) {
+            if oui != Carnet.partie() { dire(if oui { "jeu : partie en cours, on se fait petit" } else { "jeu : partie finie" }) }
+            Carnet.noter_partie(oui)
+            video.Regie.partie_en_cours(oui)
+        }
+        // Figée plutôt qu'arrêtée, elle ne rend même pas d'erreur : ici, personne ne l'attend.
+        if !Carnet.base_vivante(depot.maintenant_ms()) { alerter("base_muette", "La base ne répond plus.") }
+        if tour % 4 == 0 {
+            if Atelier.monte(c.lieux) { retablir("montage_absent") } else {
+                alerter("montage_absent", "Le NAS ne répond pas sur ${c.lieux.nas} : rien ne peut être lu.")
+            }
+        }
+        tour += 1
+        if !dormir(15_000) { return }
+    }
+}
+
+/// Tout le fond, jusqu'à l'arrêt.
+pub fn animer(c: Chantier, poignee: http.ServerHandle) needs {
+    Etat, Carnet, Atelier, video.Regie, http.SseHub, http.Client, sql.Db,
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks,
+} {
+    let .Some(sel) = ouvrir_la_base() else { return }
+    scope {
+        let a = fork { tenir_l_horloge(poignee) }
+        let b = fork { tenir_la_grille(sel, c.lieux, poignee) }
+        let d = fork { tenir_le_catalogue(c, sel) }
+        let e = fork { tenir_la_preparation(c, sel, poignee) }
+        let f = fork { tenir_les_controles(sel, c.lieux) }
+        let g = fork { tenir_les_fixes(c.lieux, poignee) }
+        let h = fork { veiller(poignee) }
+        let i = fork { sonder(c) }
+        let j = fork { tater_la_base() }
+        a.join_ok()
+        b.join_ok()
+        d.join_ok()
+        e.join_ok()
+        f.join_ok()
+        g.join_ok()
+        h.join_ok()
+        i.join_ok()
+        j.join_ok()
+    }
+}

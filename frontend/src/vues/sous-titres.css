@@ -1,0 +1,50 @@
+/* Calés sur le film, mais devant l'ombre des commandes : elle les rendrait gris. */
+.mots {
+  position: fixed;
+  z-index: 6;
+  left: var(--film-x);
+  top: var(--film-y);
+  width: var(--film-l);
+  height: var(--film-h);
+  container-type: size;
+  pointer-events: none;
+}
+.sous-titres {
+  position: absolute;
+  left: 6%;
+  right: 6%;
+  text-align: center;
+  font-size: max(17px, 4.6cqh);
+  font-weight: 600;
+  line-height: 1.24;
+  color: #fff;
+  /* Un liseré plutôt qu'un bandeau : lisible sur du blanc, et l'image reste entière. */
+  text-shadow:
+    0 0 3px #000,
+    0 0 3px #000,
+    0 1px 5px #000,
+    0 2px 8px #000c;
+  transition: translate 0.3s var(--sortie);
+}
+.sous-titres p + p {
+  margin-top: 0.3em;
+}
+.sous-titres span {
+  display: block;
+  text-wrap: balance;
+}
+.sous-titres.en-bas {
+  bottom: 6%;
+}
+.sous-titres.en-haut {
+  top: 5%;
+}
+/* Commandes ouvertes, les répliques montent au-dessus de la corde et passent sous les stores. */
+.avec-commandes .sous-titres.en-bas {
+  bottom: auto;
+  top: calc(var(--haut-commandes, 60vh) - 0.5em);
+  translate: 0 -100%;
+}
+.avec-commandes .sous-titres.en-haut {
+  translate: 0 calc(var(--stores, 0px));
+}

@@ -1,0 +1,31 @@
+/// Les refus de l'API. `code` est stable, `detail` se montre tel quel.
+namespace antenne
+
+@derive(Eq, Show)
+pub struct Rejet { pub statut: u16, pub code: str, pub detail: str, pub attendre_s: u64 = 0 }
+
+pub fn inconnu(detail: str) -> Rejet { Rejet { statut: 404u16, code: "inconnu", detail: detail.clone() } }
+pub fn invalide(detail: str) -> Rejet { Rejet { statut: 400u16, code: "invalide", detail: detail.clone() } }
+pub fn interdit(detail: str) -> Rejet { Rejet { statut: 403u16, code: "interdit", detail: detail.clone() } }
+/// Une panne chez nous, qui passera : base, tailscaled, démarrage.
+pub fn indisponible(detail: str) -> Rejet { Rejet { statut: 503u16, code: "interne", detail: detail.clone(), attendre_s: 5 } }
+
+pub fn rejet_de_la_base(e: sql.Error) -> Rejet needs { std.sys.Stdio } {
+    // Le détail reste chez nous : il peut citer la requête.
+    std.sys.Stdio.eprintln("base : ${nature_sql(e)}")
+    indisponible("La base ne répond pas.")
+}
+
+/// Le genre d'une erreur SQL, sans le texte de la requête ni ses valeurs.
+pub fn nature_sql(e: sql.Error) -> str {
+    match e {
+        .Connection { .. } => "connexion perdue",
+        .Timeout { .. } => "trop lente",
+        .Busy { .. } => "occupée",
+        .Decode { .. } => "ligne illisible",
+        .Syntax { .. } => "requête refusée",
+        .UniqueViolation { .. } | .ForeignKeyViolation { .. } | .Constraint { .. } => "contrainte violée",
+        .MigrationMismatch { .. } => "schéma d'une autre version",
+        _ => "erreur",
+    }
+}

@@ -1,0 +1,81 @@
+namespace depot
+
+const T0_NS: i64 = 1_798_000_000_000_000_000
+
+priv fn catalogue(n: u64) -> programmation.Catalogue {
+    let titres: Vec<programmation.Titre> = [
+        programmation.Titre { id: "t$i", diffusables: [programmation.Diffusable { id: "t$i-e$k", duree_ms: 1_500_000 + (i * 7 + k).to_i64() * 60_000 } for k in 0..3u64] }
+        for i in 0..n
+    ]
+    programmation.Catalogue.nouveau(titres)
+}
+
+test "migrations : appliquées une fois, puis plus rien à faire" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        assert migrer()? == 5
+        assert migrer()? == 0
+    }
+}
+
+test "une migration déjà appliquée puis modifiée est refusée" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrer()?
+        let m = migrations()
+        m[1].up.push(" CREATE TABLE intrus(a BIGINT);")
+        assert (try sql.migrate(m)) == Result.Err(sql.Error.MigrationMismatch { version: 2 })
+    }
+}
+
+test "la graine est tirée une fois, puis relue" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        let g = graine("films")?
+        assert g == graine("films")?
+        assert g == std.bytes.load_u64_be(std.rand.stream_bytes(0, 8), 0)
+    }
+}
+
+test "le journal relu en base est celui calculé en mémoire, passage après passage" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        std.sys.Clock.Test.advance(std.time.Duration { ns: T0_NS })
+        let g = graine("dessins-animes")?
+        let memoire: Vec<programmation.Programme> = []
+        for i in 0..30u64 {
+            // Le catalogue change, le temps avance de 5 h, avec une panne de trois jours au milieu.
+            let c = catalogue(4 + i / 3)
+            let p = programmation.planifier(memoire, c, g, .{}, maintenant_ms())?
+            p.clone().appliquer(mut memoire)
+            assert entretenir("dessins-animes", c, .{})? == p
+            assert lire_journal("dessins-animes")? == memoire
+            std.sys.Clock.Test.advance(std.time.Duration { ns: (if i == 15 { 72 } else { 5 }) * 3_600_000_000_000 })
+        }
+        assert memoire.len() > 150
+    }
+}
+
+test "deux chaînes ne se mélangent pas" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        std.sys.Clock.Test.advance(std.time.Duration { ns: T0_NS })
+        entretenir("films", catalogue(20), .{})?
+        let films = lire_journal("films")?
+        entretenir("series", catalogue(5), .{})?
+        assert lire_journal("films")? == films
+    }
+}
+
+test "écriture concurrente : la seconde est refusée en bloc, le journal reste entier" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        std.sys.Clock.Test.advance(std.time.Duration { ns: T0_NS })
+        let vide: Vec<programmation.Programme> = []
+        let g = graine("films")?
+        let a = programmation.planifier(vide, catalogue(20), g, .{}, maintenant_ms())?
+        let b = programmation.planifier(vide, catalogue(20), g + 1, .{}, maintenant_ms())?
+        ecrire_plan("films", a)?
+        let avant = lire_journal("films")?
+        assert (try ecrire_plan("films", b)) is .Err(.UniqueViolation)
+        assert lire_journal("films")? == avant
+    }
+}

@@ -1,0 +1,209 @@
+/// Les routes de docs/api.md. Tout passe par les ouvriers : tailscaled, la base et ffmpeg font
+/// attendre, et le fil du réacteur ne doit jamais attendre.
+namespace antenne
+
+priv const R_ANTENNE: u32 = 1
+priv const R_PROGRAMMES: u32 = 2
+priv const R_MOI: u32 = 3
+priv const R_REGLAGES: u32 = 4
+priv const R_SEANCES: u32 = 5
+priv const R_VIE: u32 = 6
+priv const R_FIN: u32 = 7
+priv const R_LISTE: u32 = 8
+priv const R_EVENEMENTS: u32 = 9
+priv const R_SANTE: u32 = 10
+priv const R_STATUT: u32 = 11
+priv const R_INTERNE: u32 = 12
+
+/// Deux jours : plus long que tout programme, et loin de tout débordement.
+priv const POSITION_MAX_MS: i64 = 172_800_000
+
+/// Ce que les routes ont besoin de savoir de l'installation. Aucun secret dedans.
+@derive(Eq, Show)
+pub struct Poste { pub origine: str, pub admin: str, pub release: str, pub depart_ms: i64, pub lieux: Lieux }
+
+pub fn declarer(mut b: http.RouterBuilder, plan: http.BodyPlan) fails { http.RouteConflict } {
+    b.add_with_plan(.Get, "/api/antenne", R_ANTENNE, plan)?
+    b.add_with_plan(.Get, "/api/chaines/{chaine}/programmes", R_PROGRAMMES, plan)?
+    b.add_with_plan(.Get, "/api/moi", R_MOI, plan)?
+    b.add_with_plan(.Put, "/api/moi/reglages", R_REGLAGES, plan)?
+    b.add_with_plan(.Post, "/api/seances", R_SEANCES, plan)?
+    b.add_with_plan(.Post, "/api/seances/{jeton}/vie", R_VIE, plan)?
+    b.add_with_plan(.Post, "/api/seances/{jeton}/fin", R_FIN, plan)?
+    b.add_with_plan(.Get, "/api/flux/{jeton}/liste.m3u8", R_LISTE, plan)?
+    b.add_with_plan(.Get, "/api/evenements", R_EVENEMENTS, plan)?
+    b.add_with_plan(.Get, "/api/health", R_SANTE, plan)?
+    b.add_with_plan(.Get, "/api/status", R_STATUT, plan)?
+    b.add_with_plan(.Get, "/interne/flux", R_INTERNE, plan)?
+}
+
+pub fn refuser(r: Rejet) -> http.Response {
+    let rep = http.Response.problem_json(r.statut, Probleme { status: r.statut, code: r.code.clone(), detail: r.detail.clone() })
+        .with_header("Cache-Control", "no-store")
+    if r.attendre_s > 0 { rep.with_header("Retry-After", "${r.attendre_s}") } else { rep }
+}
+
+priv fn rendre<T: std.Json>(statut: u16, valeur: T) -> http.Outcome {
+    http.Outcome.Reply(http.Response.json(statut, valeur).with_header("Cache-Control", "no-store"))
+}
+
+priv fn rien() -> http.Outcome { http.Outcome.Reply(http.Response.empty(204).with_header("Cache-Control", "no-store")) }
+
+/// Qui parle, d'après tailscaled et rien d'autre.
+priv fn identifier(req: http.Request) -> Personne needs { Tailnet, std.sys.Stdio } fails { Rejet } {
+    try { Tailnet.qui(adresse_du_pair(req.header("X-Forwarded-For"))?)? } catch {
+        SansIdentite.Panne { detail } => {
+            std.sys.Stdio.eprintln("tailscaled : $detail")
+            fail indisponible("Impossible de savoir qui vous êtes pour l'instant.")
+        },
+        _ => fail interdit("La télé est réservée au tailnet."),
+    }
+}
+
+/// Une écriture vient de notre page, pas d'un autre site ouvert dans le même navigateur.
+priv fn verifier_origine(p: Poste, req: http.Request) fails { Rejet } {
+    if (req.header("Origin") ?? "") != p.origine { fail interdit("Cette demande ne vient pas de la télé.") }
+}
+
+priv fn corps<T: std.Json>(req: http.Request) -> T fails { Rejet } {
+    let texte = std.bytes.to_str(req.body_bytes()) catch { _ => fail invalide("Le corps n'est pas du texte.") }
+    std.json.decode<T>(texte) catch { _ => fail invalide("Le corps n'a pas la forme attendue.") }
+}
+
+priv fn jeton_de(req: http.Request) -> str fails { Rejet } {
+    let jeton = req.param(0) ?? ""
+    if !est_jeton(jeton) { fail inconnu("Séance perdue.") }
+    jeton
+}
+
+/// La valeur d'un paramètre numérique de l'adresse. `.None` : il n'y est pas.
+pub fn nombre_demande(question: str, nom: str) -> Option<i64> fails { Rejet } {
+    for morceau in question.split("&") {
+        if !morceau.starts_with("$nom=") { continue }
+        let valeur = morceau[nom.len() + 1..].clone()
+        let n = std.num.parse_i64(valeur) catch { _ => fail invalide("« $nom » n'est pas un nombre.") }
+        return .Some(n)
+    }
+    .None
+}
+
+priv fn lire_programmes(p: Poste, req: http.Request, t: i64) -> Programmes
+    needs { Etat, sql.Db, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Rejet }
+{
+    let chaine = req.param(0) ?? ""
+    if definition(chaine) is .None { fail inconnu("Cette chaîne n'existe pas.") }
+    let question = std.bytes.to_str(req.query()) catch { _ => fail invalide("Adresse illisible.") }
+    let nombre = nombre_demande(question, "nombre")? ?? 12
+    if nombre < 1 || nombre > 24 { fail invalide("« nombre » va de 1 à 24.") }
+    let depuis: i64 = match nombre_demande(question, "depuis")? {
+        .Some(seq) => seq,
+        .None => if Etat.programme(chaine, .None, t) is .Some(g) { g.vu.seq } else { 0 },
+    }
+    if depuis < 0 { fail invalide("« depuis » est un rang, à partir de 0.") }
+    Programmes { passages: [g.vu.clone() for g in programmes_depuis(chaine, depuis, nombre.to_u64(), p.lieux)?] }
+}
+
+priv fn ecrire_reglages(qui: Personne, r: Reglages) needs { Carnet, sql.Db, std.sys.Stdio } fails { Rejet } {
+    if !r.valides() { fail invalide("Réglage inconnu.") }
+    let ligne = depot.Reglages { langue: r.langue.clone(), sous_titres: r.sous_titres.clone(), voyage: if r.voyage { 1 } else { 0 } }
+    depot.ecrire_reglages(qui.id, ligne) catch { e => fail rejet_de_la_base(e) }
+    Carnet.poser_reglages(qui.id, r)
+}
+
+priv fn traiter(p: Poste, route: u32, req: http.Request, t: i64) -> http.Outcome
+    needs { Etat, Carnet, Atelier, Tailnet, video.Regie, http.SseHub, sql.Db, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Rejet }
+{
+    if route == R_SANTE {
+        let s = sante(t)
+        return rendre(if s.ok { 200u16 } else { 503u16 }, s)
+    }
+    // Sans `X-Forwarded-For`, l'appel n'est pas passé par Caddy : il vient de la machine elle-même.
+    if route == R_STATUT && req.header("X-Forwarded-For") is .None { return rendre(200, statut(p.release, p.depart_ms, t)) }
+
+    let qui = identifier(req)?
+    match route {
+        R_ANTENNE => {
+            let .Some(a) = Etat.antenne(t) else { fail indisponible("La télé s'allume.") }
+            rendre(200, a)
+        },
+        R_PROGRAMMES => rendre(200, lire_programmes(p, req, t)?),
+        R_MOI => rendre(200, Moi {
+            id: qui.id.clone(), prenom: qui.prenom(), nom: qui.nom.clone(),
+            admin: !p.admin.is_empty() && qui.login == p.admin, reglages: reglages_de(qui.id),
+        }),
+        R_REGLAGES => {
+            verifier_origine(p, req)?
+            let r = corps<Reglages>(req)?
+            ecrire_reglages(qui, r)?
+            rendre(200, r)
+        },
+        R_SEANCES => {
+            verifier_origine(p, req)?
+            rendre(201, ouvrir_seance(qui, corps<DemandeSeance>(req)?, p.lieux, t)?)
+        },
+        R_VIE => {
+            verifier_origine(p, req)?
+            let jeton = jeton_de(req)?
+            let v = corps<Vie>(req)?
+            if v.position_ms < 0 || v.position_ms > POSITION_MAX_MS { fail invalide("Position impossible.") }
+            video.Regie.vie(jeton, qui.id, v.position_ms, v.en_pause) catch { e => fail rejet_du_flux(e) }
+            let _ = Carnet.seance(jeton, qui.id, t)
+            rien()
+        },
+        R_FIN => {
+            verifier_origine(p, req)?
+            let jeton = jeton_de(req)?
+            video.Regie.fin(jeton, qui.id)
+            Carnet.fermer(jeton, qui.id)
+            rien()
+        },
+        R_LISTE => {
+            let jeton = jeton_de(req)?
+            let texte = video.Regie.liste(jeton, qui.id) catch { e => fail rejet_du_flux(e) }
+            http.Outcome.Reply(http.Response.text(200, texte).with_content_type("application/vnd.apple.mpegurl").with_header("Cache-Control", "no-store"))
+        },
+        R_EVENEMENTS => {
+            if Etat.antenne(t) is .None { fail indisponible("La télé s'allume.") }
+            // L'abonnement se fait dans `on_send`, une fois la connexion devenue un flux.
+            http.Outcome.Sse {
+                head: http.ResponseHead.sse(),
+                config: http.SseConfig { max_queue_bytes: 1_048_576, heartbeat_ms: 15_000, write_timeout_ms: 20_000 },
+            }
+        },
+        R_STATUT => {
+            if p.admin.is_empty() || qui.login != p.admin { fail interdit("Réservé à l'administrateur.") }
+            rendre(200, statut(p.release, p.depart_ms, t))
+        },
+        R_INTERNE => {
+            let fichier = fichier_du_flux(qui, req.header("X-Forwarded-Uri") ?? "", p.lieux, t)?
+            http.Outcome.Reply(http.Response.empty(204).with_header("X-Flux-Fichier", fichier))
+        },
+        _ => fail inconnu("Cette adresse n'existe pas."),
+    }
+}
+
+/// Le seul point d'entrée des ouvriers et des tests.
+pub fn repondre(p: Poste, route: u32, req: http.Request, t: i64) -> http.Outcome
+    needs { Etat, Carnet, Atelier, Tailnet, video.Regie, http.SseHub, sql.Db, std.sys.Fs, std.sys.Random, std.sys.Stdio }
+{
+    traiter(p, route, req, t) catch { r => http.Outcome.Reply(refuser(r)) }
+}
+
+/// Le fil du réacteur : il n'annonce que les routes, les adresses inconnues et les abonnements.
+pub layer Facade: http.Exchange needs { Etat, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        declarer(mut b, http.BodyPlan.Worker { max_bytes: .Some(4_096) })?
+    }
+
+    fn handle(meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        http.Outcome.Reply(refuser(if meta.match_status == 405 {
+            Rejet { statut: 405u16, code: "invalide", detail: "Cette adresse ne se demande pas ainsi." }
+        } else {
+            inconnu("Cette adresse n'existe pas.")
+        }))
+    }
+
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        if meta.route_id == R_EVENEMENTS && head.status == 200u16 { Etat.abonner(meta.conn_id, depot.maintenant_ms()) }
+    }
+}

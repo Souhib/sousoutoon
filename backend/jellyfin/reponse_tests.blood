@@ -1,0 +1,78 @@
+namespace jellyfin
+
+test "clés inconnues ignorées, absentes et null donnent None" {
+    let p = Page.lire(r#"{"Items":[{"Id":"a","Name":"Été à Kyōto 京都の夏 … صيف","ChannelId":null,"Overview":null,"ImageTags":{"Primary":"x"},"RunTimeTicks":36000000000}],"TotalRecordCount":1200,"StartIndex":0}"#)?
+    assert p.items.len() == 1 && p.total_record_count == 1200
+    let e = p.items[0]
+    assert e.name == "Été à Kyōto 京都の夏 … صيف"
+    assert e.overview is .None && e.production_year is .None && e.genres is .None
+    assert e.duree_ms() == .Some(3_600_000)
+}
+
+test "échappements JSON : \\u, paires de substitution, barres" {
+    let p = Page.lire(r#"{"Items":[{"Id":"a","Name":"Été 🎬 \"x\" \/ \n"}],"TotalRecordCount":1}"#)?
+    assert p.items[0].name == "Été 🎬 \"x\" / \n"
+}
+
+test "entiers 64 bits aux limites" {
+    let p = Page.lire(r#"{"Items":[{"Id":"a","Name":"n","RunTimeTicks":9223372036854775807}],"TotalRecordCount":1}"#)?
+    assert p.items[0].run_time_ticks == .Some(std.i64.MAX)
+}
+
+test "un entier trop grand est refusé, pas tronqué" {
+    let r = try Page.lire(r#"{"Items":[{"Id":"a","Name":"n","RunTimeTicks":9223372036854775808}],"TotalRecordCount":1}"#)
+    let .Err(e) = r else { assert false; return }
+    assert e.field == .Some("RunTimeTicks")
+}
+
+test "une note entière se lit comme un flottant" {
+    let p = Page.lire(r#"{"Items":[{"Id":"a","Name":"n","CommunityRating":8},{"Id":"b","Name":"m","CommunityRating":6.543}],"TotalRecordCount":2}"#)?
+    assert p.items[0].community_rating == .Some(8.0)
+    assert p.items[1].community_rating == .Some(6.543)
+}
+
+test "champ exigé absent : l'erreur le nomme" {
+    let r = try Page.lire(r#"{"Items":[{"Name":"n"}],"TotalRecordCount":1}"#)
+    let .Err(e) = r else { assert false; return }
+    assert e.field == .Some("Id")
+}
+
+test "réponse tronquée ou page HTML : une erreur, pas un trap" {
+    for s in ["", "<html>", "{\"Items\":[", "{\"Items\":[{\"Id\":\"a\"", "null", "[]"] {
+        assert (try Page.lire(s)).is_err()
+    }
+}
+
+test "pagination" {
+    let e = r#"{"Id":"a","Name":"n"}"#
+    let p = Page.lire("{\"Items\":[$e,$e],\"TotalRecordCount\":5,\"StartIndex\":2}")?
+    assert p.suivante() == .Some(4)
+    let vide = Page.lire(r#"{"Items":[],"TotalRecordCount":5,"StartIndex":4}"#)?
+    assert vide.suivante() is .None
+}
+
+test "dates Jellyfin à sept décimales" {
+    assert date_ms(.Some("2020-01-02T03:04:05.0670891Z")) == .Some(1_577_934_245_067)
+    assert date_ms(.Some("0001-01-01T00:00:00.0000000Z")) is .None
+    assert date_ms(.Some("n'importe quoi")) is .None
+    assert date_ms(.None) is .None
+}
+
+test "jour de diffusion : celui qu'on connaît, jamais la date du fichier" {
+    let p = Page.lire(r#"{"Items":[{"Id":"a","Name":"n","PremiereDate":"2010-06-04T22:00:00.0000000Z"},{"Id":"b","Name":"n","PremiereDate":"2015-02-03T04:05:06.0000000Z"},{"Id":"c","Name":"n"},{"Id":"d","Name":"n","PremiereDate":"1954-01-01T00:00:00.0000000Z"}],"TotalRecordCount":4}"#)?
+    assert p.items[0].jour_de_diffusion() == .Some(1_275_688_800_000)
+    assert p.items[1].jour_de_diffusion() is .None && p.items[2].jour_de_diffusion() is .None
+    assert p.items[3].jour_de_diffusion() is .Some(_)
+}
+
+test "identifiant TMDB et étiquettes d'images, avec les null que Jellyfin sème" {
+    let p = Page.lire(r#"{"Items":[{"Id":"a","Name":"n","Path":"/media/films/a.mkv","ProviderIds":{"Tmdb":"100","Imdb":null},"ImageTags":{"Primary":"p1","Thumb":"t"},"BackdropImageTags":["b1"]},
+        {"Id":"b","Name":"m","ProviderIds":{},"ImageTags":{},"BackdropImageTags":[],"ParentBackdropItemId":"s","ParentBackdropImageTags":["b2"],"SeriesPrimaryImageTag":null}],"TotalRecordCount":2}"#)?
+    let a = p.items[0]
+    assert a.provider_ids == .Some(Fournisseurs { tmdb: .Some("100") })
+    assert a.image_tags == .Some(Images { primary: .Some("p1"), logo: .None })
+    assert a.backdrop_image_tags == .Some(["b1"]) && a.path == .Some("/media/films/a.mkv")
+    let b = p.items[1]
+    assert b.provider_ids == .Some(Fournisseurs { tmdb: .None })
+    assert b.parent_backdrop_image_tags == .Some(["b2"]) && b.series_primary_image_tag is .None
+}

@@ -1,0 +1,88 @@
+/// Des réponses de Jellyfin au catalogue d'une chaîne. C'est ici que vivent les règles des chaînes.
+namespace jellyfin
+
+priv fn diffusable(e: Element) -> Option<programmation.Diffusable> {
+    let .Some(duree_ms) = e.duree_ms() else { return .None }
+    .Some(programmation.Diffusable { id: e.id.clone(), duree_ms })
+}
+
+/// Regroupe des épisodes par série, en gardant ceux que `garder` accepte.
+priv fn grouper(episodes: [Element], garder: |Element| -> bool) -> Vec<programmation.Titre> {
+    let par_serie: Map<str, Vec<programmation.Diffusable>> = Map.new()
+    for e in episodes {
+        if !garder(e) { continue }
+        let .Some(serie) = e.series_id else { continue }
+        let .Some(d) = diffusable(e) else { continue }
+        par_serie.push_entry(serie.clone(), move d)
+    }
+    let titres: Vec<programmation.Titre> = []
+    par_serie.for_each { id, diffusables => titres.push(programmation.Titre { id: id.clone(), diffusables: diffusables.clone() }) }
+    titres
+}
+
+/// La même journée s'écrit 22 h, 23 h ou 0 h UTC selon la base d'où vient la date : au moins douze heures
+/// d'écart, et ce sont deux jours différents.
+priv const DEMI_JOURNEE_MS: i64 = 43_200_000
+
+/// Cet épisode-là, et un fichier avec : Jellyfin annonce parfois des épisodes qu'on n'a pas.
+priv fn est_la(e: Element, saison: i64, numero: i64) -> bool {
+    e.parent_index_number == .Some(saison) && e.index_number == .Some(numero) && e.path is .Some(_)
+}
+
+/// Le jour où commence la saison 1 de chaque série, d'après ce qu'on en connaît. `.None` si un seul de ses
+/// épisodes n'a pas de date sûre : il est peut-être le plus ancien.
+priv fn debuts_de_la_saison_1(episodes: [Element]) -> Map<str, Option<i64>> {
+    let debuts: Map<str, Option<i64>> = Map.new()
+    for e in episodes {
+        let .Some(serie) = e.series_id else { continue }
+        if e.parent_index_number != .Some(1) { continue }
+        let jour = e.jour_de_diffusion()
+        if debuts.lookup(serie) is .Some(deja) {
+            jour = if deja is .Some(a) && jour is .Some(b) { .Some(std.num.min(a, b)) } else { .None }
+        }
+        debuts.insert(serie.clone(), jour)
+    }
+    debuts
+}
+
+/// Le premier hors-série ouvre-t-il l'histoire ? Seulement s'il est sorti avant toute la saison 1 : un bonus ou
+/// un making-of vient après. Sans saison 1 à quoi le comparer, rien ne le prouve.
+priv fn est_un_prologue(e: Element, debuts: Map<str, Option<i64>>) -> bool {
+    if !est_la(e, 0, 1) { return false }
+    let saison_1: Option<i64> = debuts.lookup(e.series_id ?? "") ?? .None
+    if e.jour_de_diffusion() is .Some(jour) && saison_1 is .Some(debut) { jour + DEMI_JOURNEE_MS <= debut } else { false }
+}
+
+/// Séries et Animés : un seul épisode par titre, celui par où l'on commence. C'est le S1E1. S'il manque, c'est le
+/// premier hors-série quand il ouvre vraiment l'histoire (certaines commencent par des épisodes spéciaux). Sinon le
+/// titre ne passe pas : l'épisode 4 en premier gâcherait la découverte. S'il y a deux versions du fichier, le plus petit
+/// identifiant gagne : le choix doit être stable.
+///
+/// `episodes` : les saisons 0 et 1.
+pub fn premiers_episodes(episodes: [Element]) -> Vec<programmation.Titre> {
+    let ont_le_premier: Set<str> = Set.new()
+    for e in episodes { if est_la(e, 1, 1) { ont_le_premier.insert((e.series_id ?? "").clone()) } }
+    let debuts = debuts_de_la_saison_1(episodes)
+    let titres = grouper(episodes) { e =>
+        if ont_le_premier.contains(e.series_id ?? "") { est_la(e, 1, 1) } else { est_un_prologue(e, debuts) }
+    }
+    for t in mut titres {
+        t.diffusables.sort_by { a, b => a.id.cmp(b.id) }
+        t.diffusables.truncate(1)
+    }
+    titres
+}
+
+/// Dessins animés : tous les épisodes, sauf la saison 0 (bonus, bandes-annonces, making-of).
+pub fn tous_les_episodes(episodes: [Element]) -> Vec<programmation.Titre> {
+    grouper(episodes) { e => e.parent_index_number != .Some(0) }
+}
+
+/// Films et Spectacles : chaque élément est un titre à lui seul.
+pub fn unitaires(elements: [Element]) -> Vec<programmation.Titre> {
+    let titres: Vec<programmation.Titre> = []
+    for e in elements {
+        if diffusable(e) is .Some(d) { titres.push(programmation.Titre { id: e.id.clone(), diffusables: [d.clone()] }) }
+    }
+    titres
+}

@@ -1,0 +1,182 @@
+/// La grille d'une chaîne : une suite de programmes collés l'un à l'autre.
+///
+/// Le journal des programmes est la SEULE source de vérité. La mémoire du tirage se reconstruit en
+/// le relisant : redémarrer, annuler des programmes à venir ou reprendre après une panne ne peut pas
+/// désaccorder la grille et le tirage, puisqu'il n'y a pas deux états.
+///
+/// Toutes les heures sont des millisecondes UTC depuis 1970.
+namespace programmation
+
+pub const HEURE_MS: i64 = 3_600_000
+
+/// Avant cette date, l'horloge de la machine est fausse (pile du BIOS morte, NTP pas encore passé).
+/// 1er janvier 2026 à 0 h UTC.
+pub const HORLOGE_MIN_MS: i64 = 1_767_225_600_000
+
+/// Un programme de la grille, tel qu'il est écrit dans le journal.
+@derive(Eq, Show)
+pub struct Programme {
+    /// Rang dans le journal de la chaîne, à partir de 0. Choisit aussi l'aléa du tirage.
+    pub seq: u64,
+    pub debut_ms: i64,
+    /// Exclu : c'est le début du suivant.
+    pub fin_ms: i64,
+    pub titre: str,
+    pub item: str,
+    /// Cycle des titres auquel ce passage appartient.
+    pub cycle: u64,
+    /// Cycle des épisodes de ce titre.
+    pub cycle_item: u64,
+}
+
+/// Jusqu'où prévoir : au moins `horizon_ms` et au moins `minimum` programmes après celui en cours.
+@derive(Copy, Eq, Show)
+pub struct Politique { pub horizon_ms: i64 = 43_200_000, pub minimum: u64 = 10 }
+
+@derive(Copy, Eq, Show)
+pub enum Refus {
+    /// Rien à diffuser : Jellyfin est muet ou la bibliothèque est vide. La grille n'est pas touchée.
+    CatalogueVide,
+    /// L'horloge de la machine est manifestement fausse. La grille n'est pas touchée.
+    HorlogeFausse,
+}
+
+/// Ce qu'il faut changer au journal, à écrire en une seule transaction.
+@derive(Eq, Show)
+pub struct Plan {
+    /// Effacer les programmes de rang supérieur ou égal, s'il y en a.
+    pub effacer_depuis: Option<u64>,
+    /// Nouvelle fin du dernier programme gardé, quand son fichier a disparu en pleine diffusion.
+    pub couper_a: Option<i64>,
+    /// Programmes à ajouter, dans l'ordre.
+    pub ajouts: Vec<Programme>,
+    /// La chaîne redémarre maintenant : il n'y avait rien à l'antenne.
+    pub reprise: bool,
+}
+
+pub fn Plan.est_vide(p: Plan) -> bool { p.effacer_depuis is .None && p.couper_a is .None && p.ajouts.is_empty() }
+
+/// La mémoire du tirage : les titres passés, et pour chaque titre ses épisodes passés.
+@derive(Eq)
+pub struct Memoire { pub titres: Cycle, pub items: Map<str, Cycle> }
+
+pub fn Memoire.vide() -> Memoire { Memoire { titres: Cycle.default(), items: Map.new() } }
+
+/// Note un programme passé ou prévu.
+pub fn Memoire.noter(mut m: Memoire, p: Programme) {
+    m.titres.noter(p.titre, p.cycle)
+    let i = m.items.ensure_default(p.titre.clone())
+    m.items.with_value_mut(i) { mut c => c.noter(p.item, p.cycle_item) }
+}
+
+/// Reconstruit la mémoire en relisant le journal.
+pub fn Memoire.relire(journal: [Programme]) -> Memoire {
+    let m = Memoire.vide()
+    for p in journal { m.noter(p) }
+    m
+}
+
+/// Rang dans `journal` du programme à l'antenne à l'instant `t`. Recherche dichotomique : le journal
+/// d'une année tient en quinze comparaisons.
+pub fn a_l_antenne(journal: [Programme], t: i64) -> Option<u64> {
+    let bas: u64 = 0
+    let haut = journal.len()
+    while bas < haut {
+        let m = bas + (haut - bas) / 2
+        if journal[m].debut_ms <= t { bas = m + 1 } else { haut = m }
+    }
+    if bas == 0 || journal[bas - 1].fin_ms <= t { .None } else { .Some(bas - 1) }
+}
+
+/// Tire le programme de rang `seq`. L'aléa ne dépend que de la graine de la chaîne et du rang : pas
+/// d'état de générateur à sauvegarder, et retirer un rang annulé redonne le même tirage.
+priv fn tirer_programme(m: Memoire, c: Catalogue, graine: u64, seq: u64, debut_ms: i64) -> Option<Programme> {
+    let alea = std.rand.seeded(std.rand.splitmix_word(graine, seq))
+    let .Some(titre) = m.titres.tirer(c.ids, mut alea) else { return .None }
+    let .Some(rang) = c.ids.find_index({ id => id == titre.id }) else { return .None }
+    let choix = if m.items.get_view(titre.id) is .Some(deja) {
+        deja.tirer(c.diffusables[rang], mut alea)
+    } else {
+        Cycle.default().tirer(c.diffusables[rang], mut alea)
+    }
+    let .Some(item) = choix else { return .None }
+    let .Some(duree) = c.duree(item.id) else { return .None }
+    .Some(Programme {
+        seq, debut_ms, fin_ms: debut_ms + duree,
+        titre: titre.id.clone(), item: item.id.clone(), cycle: titre.cycle, cycle_item: item.cycle,
+    })
+}
+
+/// Calcule ce qu'il faut changer pour que la chaîne ait de quoi diffuser à partir de `maintenant_ms`.
+///
+/// `journal` est trié par rang. Un journal déjà bon donne un plan vide : on peut appeler cette
+/// fonction toutes les minutes. Cas particuliers :
+///
+/// - **Panne** plus longue que l'horizon : la chaîne reprend maintenant, avec le programme qui suit
+///   dans le cycle. On ne fabrique pas les jours manqués : ce serait user des dizaines de titres que
+///   personne n'aurait vus.
+/// - **Horloge qui recule** : l'instant retombe sur un programme déjà au journal, rien ne change.
+///   S'il ne retombe sur rien, les programmes « futurs » viennent d'une horloge fausse : on les efface.
+/// - **Titre retiré** de Jellyfin : la grille est refaite à partir de sa première apparition à venir.
+///   S'il est à l'antenne, il est coupé et le suivant commence, sauf si son fichier se lit encore
+///   (`Catalogue.laisser_finir`) : on ne coupe pas pour un simple changement de catalogue.
+pub fn planifier(
+    journal: [Programme], c: Catalogue, graine: u64, pol: Politique, maintenant_ms: i64,
+) -> Plan fails { Refus } {
+    if maintenant_ms < HORLOGE_MIN_MS { fail .HorlogeFausse }
+    if c.nombre() == 0 { fail .CatalogueVide }
+
+    let gardes: u64 = 0            // programmes conservés
+    let debut = maintenant_ms      // début du prochain ajout
+    let a_venir: u64 = 0           // programmes conservés après celui en cours
+    let couper_a: Option<i64> = .None
+    let reprise = false
+    if a_l_antenne(journal, maintenant_ms) is .Some(i) {
+        gardes = i + 1
+        if !c.peut_finir(journal[i].item) {
+            // Son fichier n'existe plus. S'il commence à l'instant, il n'a jamais été diffusé.
+            if journal[i].debut_ms == maintenant_ms { gardes = i } else { couper_a = .Some(maintenant_ms) }
+        } else {
+            while gardes < journal.len() {
+                let p = journal[gardes]
+                let duree = c.duree(p.item) ?? -1
+                if p.debut_ms != journal[gardes - 1].fin_ms || duree != p.fin_ms - p.debut_ms { break }
+                gardes += 1
+            }
+            debut = journal[gardes - 1].fin_ms
+            a_venir = gardes - 1 - i
+        }
+    } else {
+        reprise = true
+        while gardes < journal.len() && journal[gardes].debut_ms <= maintenant_ms { gardes += 1 }
+    }
+
+    let ajouts: Vec<Programme> = []
+    let but = maintenant_ms + pol.horizon_ms
+    if debut < but || a_venir < pol.minimum {
+        let m = Memoire.relire(journal[0..gardes])
+        let seq = if gardes == 0 { 0u64 } else { journal[gardes - 1].seq + 1 }
+        // Après une coupure ou une reprise, le premier ajout est à l'antenne : il ne compte pas
+        // parmi les programmes à venir.
+        let voulus = pol.minimum + (if debut == maintenant_ms { 1u64 } else { 0u64 })
+        while debut < but || a_venir + ajouts.len() < voulus {
+            let .Some(p) = tirer_programme(m, c, graine, seq, debut) else { fail .CatalogueVide }
+            m.noter(p)
+            debut = p.fin_ms
+            seq += 1
+            ajouts.push(move p)
+        }
+    }
+    let effacer_depuis: Option<u64> = if gardes < journal.len() { .Some(journal[gardes].seq) } else { .None }
+    Plan { effacer_depuis, couper_a, ajouts, reprise }
+}
+
+/// Applique un plan à un journal en mémoire, comme la transaction SQL l'applique en base.
+pub fn Plan.appliquer(move p: Plan, mut journal: Vec<Programme>) {
+    if p.effacer_depuis is .Some(seq) { journal.retain { x => x.seq < seq } }
+    if p.couper_a is .Some(fin) && !journal.is_empty() {
+        let i = journal.len() - 1
+        journal[i].fin_ms = fin
+    }
+    for a in move p.ajouts { journal.push(a) }
+}

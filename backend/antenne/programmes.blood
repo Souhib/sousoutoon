@@ -1,0 +1,113 @@
+/// D'une ligne de la base au programme que le site affiche.
+namespace antenne
+
+priv const RESUME_MAX: u64 = 1_500
+
+/// Où prendre une image chez Jellyfin. L'étiquette change avec l'image.
+@derive(std.Json, Eq, Show)
+pub struct Vue { pub item: str, pub etiquette: str }
+
+/// Les images d'un programme. Se range en JSON dans `fiches`.
+@derive(std.Json, Eq, Show)
+pub struct Vues {
+    /// Où elles sont souvent posées, en chemins de Jellyfin : le dossier du titre (`/media/x`, vide s'il
+    /// en contient plusieurs) et le fichier sans son extension (`/media/x/film`).
+    pub dossier: str = "",
+    pub base: str = "",
+    pub fond: Option<Vue>,
+    pub affiche: Option<Vue>,
+    pub logo: Option<Vue>,
+}
+
+pub fn vues_de(p: depot.Passage) -> Vues {
+    let vide = Vues { fond: .None, affiche: .None, logo: .None }
+    if p.images is .Some(brut) { std.json.decode<Vues>(brut) ?? vide } else { vide }
+}
+
+priv fn est_francais_ecrit(texte: Option<str>) -> bool { langue_du_texte(texte ?? "") == .Some("fr") }
+
+/// Faut-il chercher ce titre en français ? Une seule fois, et seulement si TMDB peut répondre.
+pub fn francais_manque(p: depot.Passage) -> bool {
+    p.fr_ms is .None && p.tmdb is .Some(_) && !est_francais_ecrit(p.titre_resume)
+}
+
+/// Le premier résumé en français, sinon le premier tout court, avec sa langue.
+priv fn meilleur_resume(candidats: [Option<str>]) -> (Option<str>, Option<str>) {
+    for c in candidats { if est_francais_ecrit(c) { return (.Some(raccourcir(c ?? "", RESUME_MAX)), .Some("fr")) } }
+    for c in candidats {
+        let t = raccourcir(c ?? "", RESUME_MAX)
+        if !t.is_empty() { return (.Some(t.clone()), langue_du_texte(t)) }
+    }
+    (.None, .None)
+}
+
+/// « Le.Phare.S02E09 » : Jellyfin rend le nom du fichier quand il ne sait rien.
+priv fn est_un_nom_de_fichier(n: str) -> bool {
+    let i: u64 = 0
+    while i + 6 <= n.len() {
+        if n.byte(i) == 's' && n.byte(i + 3) == 'e' && [1u64, 2, 4, 5].all({ k => std.text.is_ascii_digit(n.byte(i + k)) }) { return true }
+        i += 1
+    }
+    false
+}
+
+/// « Épisode 1 » n'est pas un titre d'épisode : le site le dit déjà.
+priv fn nom_d_episode(nom: str) -> Option<str> {
+    let n = std.text.lower(nom.trim())
+    if est_un_nom_de_fichier(n) { return .None }
+    for debut in ["episode ", "épisode "] {
+        let numero: Option<u64> = try std.num.parse_u64(n.replace(debut, ""))
+        if n.starts_with(debut) && numero is .Some(_) { return .None }
+    }
+    if n.is_empty() { .None } else { .Some(soigner_titre(nom)) }
+}
+
+/// Le titre écrit sur le dossier, sans son année : « /media/films/Chand Ki Yatra (1923) » donne « Chand Ki Yatra ».
+priv fn nom_du_dossier(dossier: str) -> str {
+    let nom = ""
+    for morceau in dossier.split("/") { nom = morceau.clone() }
+    let i = nom.len()
+    while i > 0 {
+        i -= 1
+        if nom.byte(i) == '(' { return nom[0..i].trim().clone() }
+    }
+    nom
+}
+
+/// Quelques films n'ont, même en français, qu'un titre dans une autre écriture : leur dossier, lui, se lit.
+priv fn titre_lisible(titre: str, p: depot.Passage) -> str {
+    if se_lit(titre) { return titre.clone() }
+    let dossier = nom_du_dossier(vues_de(p).dossier)
+    if dossier.is_empty() || !se_lit(dossier) { titre.clone() } else { dossier }
+}
+
+/// `images` : celles dont le fichier est déjà chez nous.
+pub fn passage_de(chaine: str, p: depot.Passage, move images: Images) -> Passage {
+    let est_episode = p.nom_titre is .Some(_)
+    let connu = p.titre_nom ?? (p.nom_titre ?? (p.nom ?? "Titre inconnu"))
+    let titre = soigner_titre(titre_lisible(p.nom_fr ?? connu.clone(), p))
+    let original = (p.titre_original ?? connu).trim()
+    let du_titre: Option<str> = p.titre_resume.clone()
+    let (resume, resume_langue) = if est_episode {
+        meilleur_resume([p.resume.clone(), p.resume_fr.clone(), du_titre])
+    } else {
+        meilleur_resume([p.resume_fr.clone(), du_titre, p.resume.clone()])
+    }
+    let genres: Vec<str> = std.json.decode<Vec<str>>(p.titre_genres ?? "[]") ?? []
+    Passage {
+        seq: p.seq,
+        chaine: chaine.clone(),
+        debut_ms: p.debut_ms,
+        fin_ms: p.fin_ms,
+        titre_original: if original.is_empty() || meme_titre(original, titre) { .None } else { .Some(original) },
+        titre,
+        sous_titre: if est_episode { nom_d_episode(p.nom ?? "") } else { .None },
+        saison: if est_episode { p.saison } else { .None },
+        episode: if est_episode { p.episode } else { .None },
+        annee: if p.titre_annee is .Some(_) { p.titre_annee } else { p.annee },
+        genres: genres_francais(genres),
+        resume,
+        resume_langue,
+        images,
+    }
+}

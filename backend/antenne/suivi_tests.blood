@@ -1,0 +1,415 @@
+/// Ce que devient la grille quand un fichier change de nom, de contenu, ou disparaît.
+namespace antenne
+
+/// Ce que Jellyfin sait d'une série qui commence par un hors-série.
+priv const PROLOGUE: str = "{\"Id\":\"e1\",\"Name\":\"La Veille\",\"SeriesId\":\"lv\",\"ParentIndexNumber\":0,\"IndexNumber\":1,\"RunTimeTicks\":36000000000,\"PremiereDate\":\"2020-01-03T00:00:00.0000000Z\",\"Path\":\"/media/series/Les Vampires/S00E01.mkv\"}"
+priv const EPISODE_3: str = "{\"Id\":\"s3\",\"Name\":\"Le Cryptogramme rouge\",\"SeriesId\":\"lv\",\"ParentIndexNumber\":1,\"IndexNumber\":3,\"RunTimeTicks\":36000000000,\"PremiereDate\":\"2020-03-19T23:00:00.0000000Z\",\"Path\":\"/media/series/Les Vampires/S01E03.mkv\"}"
+priv const EPISODE_1: str = "{\"Id\":\"s1\",\"Name\":\"La Bague qui tue\",\"SeriesId\":\"lv\",\"ParentIndexNumber\":1,\"IndexNumber\":1,\"RunTimeTicks\":36000000000,\"PremiereDate\":\"2020-03-05T23:00:00.0000000Z\",\"Path\":\"/media/series/Les Vampires/S01E01.mkv\"}"
+
+priv fn repondre_jellyfin(d: Definition, genre: str, filtre: str, elements: Vec<str>) needs { http.ClientStubCtrl } {
+    let adresse = "/Items?ParentId=bib-${d.id}&IncludeItemTypes=$genre&Recursive=true&SortBy=SortName&EnableUserData=false&Fields=$CHAMPS&StartIndex=0&Limit=500$filtre"
+    http.ClientStubCtrl.on(.Get, http.StubMatch.Target { target: adresse }, 200u16, "{\"TotalRecordCount\":${elements.len()},\"Items\":[${std.text.join(elements, ",")}]}")
+}
+
+/// Une chaîne Séries qui n'a que « Les Vampires (1915) ». Le reste de Jellyfin est vide.
+priv fn jellyfin_donne(hors_series: Vec<str>, saison_1: Vec<str>) needs { http.ClientStubCtrl } {
+    let d = definitions()[0].clone()
+    http.ClientStubCtrl.clear_routes()
+    repondre_jellyfin(d, "Series", "", ["{\"Id\":\"lv\",\"Name\":\"Les Vampires (1915)\",\"Path\":\"/media/series/Les Vampires\"}"])
+    repondre_jellyfin(d, "Episode", "&ParentIndexNumber=0", hors_series)
+    repondre_jellyfin(d, "Episode", "&ParentIndexNumber=1", saison_1)
+    http.ClientStubCtrl.on_get("/Items", 200u16, "{\"TotalRecordCount\":0,\"Items\":[]}")
+}
+
+priv fn en_cours(chaine: str) -> EnGrille needs { Etat, std.sys.Clock } fails { Faux } {
+    let .Some(p) = Etat.programme(chaine, .None, depot.maintenant_ms()) else { fail Faux { detail: "rien à l'antenne" } }
+    p
+}
+
+test "sans épisode 1, la série commence par son hors-série ; l'épisode 1 arrivé, on ne coupe pas pour autant" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Etat.EnMemoire(0) } {
+            allumer([])?
+            std.sys.Fs.make_dir_all("/n/Series/Les Vampires")?
+            for f in ["S00E01", "S01E01"] { std.sys.Fs.write("/n/Series/Les Vampires/$f.mkv", b"x".to_vec())? }
+            let sel = depot.secret("noms")?
+            let releve = Releve.vierge()
+            jellyfin_donne([PROLOGUE], [EPISODE_3])
+            let _ = tour_catalogue(chantier(), mut releve)
+            for r in http.ClientStubCtrl.requests() { assert !r.url.contains("MediaS") }
+            assert depot.sans_episode()?.is_empty() && tour_grille(sel, lieux_d_essai())
+            let p = en_cours("series")?
+            // Le contrat le dit par la saison 0 ; c'est au site d'écrire « Hors-série ».
+            assert p.brut.item == "e1" && p.vu.saison == .Some(0) && p.vu.sous_titre == .Some("La Veille")
+
+            avancer_l_horloge(600)
+            jellyfin_donne([PROLOGUE], [EPISODE_1, EPISODE_3])
+            let _ = tour_catalogue(chantier(), mut releve)
+            assert tour_grille(sel, lieux_d_essai())
+            let suite = Etat.passages("series")
+            assert suite[0].brut.item == "e1" && suite[0].vu.fin_ms == p.vu.fin_ms
+            for i in 1..suite.len() { assert suite[i].brut.item == "s1" }
+
+            // Le fichier disparaît vraiment : plus personne ne pourrait le voir.
+            std.sys.Fs.remove("/n/Series/Les Vampires/S00E01.mkv")?
+            avancer_l_horloge(60)
+            assert tour_grille(sel, lieux_d_essai())
+            assert en_cours("series")?.brut.item == "s1"
+        }
+    }
+}
+
+test "un hors-série que l'épisode 1 remplace va au bout, sauf si son fichier est refusé" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Etat.EnMemoire(0) } {
+            allumer([])?
+            std.sys.Fs.make_dir_all("/n/Series/Les Vampires")?
+            for f in ["S00E01", "S01E01"] { std.sys.Fs.write("/n/Series/Les Vampires/$f.mkv", b"x".to_vec())? }
+            let sel = depot.secret("noms")?
+            let releve = Releve.vierge()
+            jellyfin_donne([PROLOGUE], [EPISODE_3])
+            let _ = tour_catalogue(chantier(), mut releve)
+            assert tour_grille(sel, lieux_d_essai()) && en_cours("series")?.brut.item == "e1"
+            avancer_l_horloge(600)
+            jellyfin_donne([PROLOGUE], [EPISODE_1, EPISODE_3])
+            let _ = tour_catalogue(chantier(), mut releve)
+            // Il est toujours là, mais on ne sait pas le lire.
+            ecarter("e1", "abîmé")?
+            assert tour_grille(sel, lieux_d_essai()) && en_cours("series")?.brut.item == "s1"
+        }
+    }
+}
+
+/// Une bibliothèque de films, tous de la même durée.
+priv fn jellyfin_a_des_films(n: u64, ticks: i64) needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.clear_routes()
+    repondre_jellyfin(definitions()[3].clone(), "Movie", "", [
+        "{\"Id\":\"f$i\",\"Name\":\"Film $i\",\"RunTimeTicks\":$ticks,\"Path\":\"/media/films/f$i.mkv\"}" for i in 0..n
+    ])
+    http.ClientStubCtrl.on_get("/Items", 200u16, "{\"TotalRecordCount\":0,\"Items\":[]}")
+}
+
+/// Lit le catalogue, puis laisse passer un quart d'heure. Rend le nombre de films que la chaîne peut diffuser.
+priv fn relire(mut releve: Releve) -> u64 needs {
+    Carnet, http.Client, sql.Db, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Stdio,
+} fails { sql.Error } {
+    let _ = tour_catalogue(chantier(), mut releve)
+    avancer_l_horloge(900)
+    depot.lire_catalogue("films")?.nombre()
+}
+
+test "catalogue : une perte par petits pas se voit aussi, et n'est crue qu'au bout de six heures" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Etat.EnMemoire(0) } {
+            allumer([])?
+            let releve = Releve.vierge()
+            for (lus, gardes) in [(100u64, 100u64), (60, 60), (35, 60), (20, 60), (11, 60), (6, 60), (100, 100)] {
+                jellyfin_a_des_films(lus, 54_000_000_000)
+                assert relire(mut releve)? == gardes
+            }
+            // Le doute est levé : la perte suivante repart pour six heures.
+            jellyfin_a_des_films(20, 54_000_000_000)
+            for _i in 0..24 { assert relire(mut releve)? == 100 }
+            assert relire(mut releve)? == 20
+            // On y croit pour de bon : le catalogue vit de nouveau, sans autre délai.
+            jellyfin_a_des_films(21, 54_000_000_000)
+            assert relire(mut releve)? == 21
+            // Six heures après, l'ancien plus haut ne compte plus : 8 films après 15, ce n'est pas la moitié de perdue.
+            jellyfin_a_des_films(15, 54_000_000_000)
+            for _i in 0..25 { assert relire(mut releve)? == 15 }
+            jellyfin_a_des_films(8, 54_000_000_000)
+            assert relire(mut releve)? == 8
+            jellyfin_a_des_films(0, 0)
+            for _i in 0..30 { assert relire(mut releve)? == 8 }
+        }
+    }
+}
+
+test "catalogue : des séries qui ont toutes perdu leurs épisodes sont une grosse perte" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Etat.EnMemoire(0) } {
+            allumer([])?
+            let releve = Releve.vierge()
+            let d = definitions()[0].clone()
+            for (lus, gardes) in [(40u64, 40u64), (2, 40), (0, 40), (39, 39)] {
+                http.ClientStubCtrl.clear_routes()
+                repondre_jellyfin(d, "Series", "", ["{\"Id\":\"s$i\",\"Name\":\"S$i\",\"Path\":\"/media/series/S$i\"}" for i in 0..40])
+                repondre_jellyfin(d, "Episode", "&ParentIndexNumber=0", [])
+                repondre_jellyfin(d, "Episode", "&ParentIndexNumber=1", [
+                    "{\"Id\":\"e$i\",\"Name\":\"E\",\"SeriesId\":\"s$i\",\"ParentIndexNumber\":1,\"IndexNumber\":1,\"RunTimeTicks\":36000000000,\"Path\":\"/media/series/S$i/1.mkv\"}" for i in 0..lus
+                ])
+                http.ClientStubCtrl.on_get("/Items", 200u16, "{\"TotalRecordCount\":0,\"Items\":[]}")
+                let _ = relire(mut releve)?
+                assert depot.lire_catalogue("series")?.nombre() == gardes
+            }
+        }
+    }
+}
+
+test "catalogue : ce qui redevient comme avant se réécrit aussi" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Etat.EnMemoire(0) } {
+            allumer([])?
+            let releve = Releve.vierge()
+            for ticks in [54_000_000_000i64, 60_000_000_000, 54_000_000_000] {
+                jellyfin_a_des_films(3, ticks)
+                assert relire(mut releve)? == 3 && depot.lire_catalogue("films")?.duree("f1") == .Some(ticks / 10_000)
+            }
+        }
+    }
+}
+
+test "catalogue : une grosse perte n'est crue qu'après six heures, et rien ne se réécrit sans raison" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Etat.EnMemoire(0) } {
+            allumer(["a", "b", "c"])?
+            let films = definitions()[3].clone()
+            let releve = Releve.vierge()
+            repondre_jellyfin(films, "Movie", "", ["{\"Id\":\"a\",\"Name\":\"Film a\",\"RunTimeTicks\":54000000000,\"Path\":\"/media/films/a.mkv\"}"])
+            http.ClientStubCtrl.on_get("/Items", 200u16, "{\"TotalRecordCount\":0,\"Items\":[]}")
+            for _i in 0..20 {
+                let _ = tour_catalogue(chantier(), mut releve)
+                avancer_l_horloge(900)
+            }
+            assert depot.nombre_de_titres("films")? == 3
+            avancer_l_horloge(3_600)
+            let _ = tour_catalogue(chantier(), mut releve)
+            assert depot.nombre_de_titres("films")? == 1
+
+            // La même réponse : la ligne n'est pas touchée. Une autre durée : elle l'est.
+            let _ = sql"UPDATE fiches SET nom = 'témoin' WHERE id = 'a'".exec()?
+            let _ = tour_catalogue(chantier(), mut releve)
+            assert sql"SELECT nom FROM fiches WHERE id = 'a'".scalar<str>()? == "témoin"
+            http.ClientStubCtrl.clear_routes()
+            repondre_jellyfin(films, "Movie", "", ["{\"Id\":\"a\",\"Name\":\"Film a\",\"RunTimeTicks\":54000010000,\"Path\":\"/media/films/a.mkv\"}"])
+            let _ = tour_catalogue(chantier(), mut releve)
+            assert sql"SELECT nom FROM fiches WHERE id = 'a'".scalar<str>()? == "Film a"
+        }
+    }
+}
+
+test "suivi : un fichier remplacé sous le même nom est à relire, même écarté, même de durée égale" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Atelier.EnMemoire, Etat.EnMemoire(0) } {
+            poser_les_fichiers(["a", "b", "c"])?
+            allumer(["a", "b", "c"])?
+            let sel = depot.secret("noms")?
+            let e = Echecs.aucun()
+            laisser_tourner(mut e)?
+            assert sql"SELECT count(*) FROM fiches WHERE source IS NOT NULL AND empreinte IS NOT NULL".scalar<i64>()? == 3
+            juger_bon("a", "[3]")?
+            ecarter("b", "fichier abîmé")?
+            let prep = a_l_antenne("a")?.prep
+            std.sys.Fs.make_dir_all("/c/prep/$prep")?
+            std.sys.Fs.write("/c/prep/$prep/st-3.vtt", b"l'ancien".to_vec())?
+
+            // Rien n'a bougé : rien ne se passe.
+            suivre_les_fichiers(sel, lieux_d_essai(), mut e)
+            assert depot.refuses()?.len() == 1 && std.sys.Fs.exists("/c/prep/$prep")? && !Etat.grille_demandee()
+
+            // Une autre copie remplace l'un, on répare l'autre. Jellyfin, lui, n'y voit rien.
+            for id in ["a", "b"] { std.sys.Fs.write("/n/Films/$id.mkv", b"un autre fichier".to_vec())? }
+            suivre_les_fichiers(sel, lieux_d_essai(), mut e)
+            assert depot.refuses()?.is_empty() && !std.sys.Fs.exists("/c/prep/$prep")? && Etat.grille_demandee()
+            assert sql"SELECT count(*) FROM fiches WHERE source IS NULL AND sous_titres IS NULL AND controle = 0".scalar<i64>()? == 2
+            assert tour_grille(sel, lieux_d_essai())
+            laisser_tourner(mut e)?
+            assert sql"SELECT count(*) FROM fiches WHERE source IS NOT NULL".scalar<i64>()? == 3
+            // Relus une fois, ils ne le sont pas à chaque tour.
+            suivre_les_fichiers(sel, lieux_d_essai(), mut e)
+            assert sql"SELECT count(*) FROM fiches WHERE source IS NOT NULL".scalar<i64>()? == 3
+        }
+    }
+}
+
+test "suivi : lu avant que l'on tienne des empreintes, un fichier garde ce qu'on en sait" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        Carnet.EnMemoire, AtelierFactice(true),
+    } {
+        provide { Etat.EnMemoire(0) } {
+            poser_les_fichiers(["a"])?
+            allumer(["a"])?
+            depot.poser_source("a", std.json.encode(source_d_essai("a", 5_400_000)))?
+            let e = Echecs.aucun()
+            suivre_les_fichiers("sel", lieux_d_essai(), mut e)
+            assert sql"SELECT count(*) FROM fiches WHERE source IS NOT NULL AND empreinte IS NOT NULL".scalar<i64>()? == 1
+        }
+    }
+}
+
+test "suivi : un fichier disparu quitte la grille au second constat, pas quand c'est le NAS qui se tait" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        let ids: Vec<str> = ["film$i" for i in 0..6]
+        provide { Atelier.EnMemoire, Etat.EnMemoire(0) } {
+            poser_les_fichiers(ids)?
+            allumer(ids)?
+            let sel = depot.secret("noms")?
+            let e = Echecs.aucun()
+            laisser_tourner(mut e)?
+            // Celui qui passe : lu, contrôlé, et pourtant plus là.
+            let parti = en_cours("films")?.brut.item
+            juger_bon(parti, "[]")?
+            std.sys.Fs.remove("/n/Films/$parti.mkv")?
+            suivre_les_fichiers(sel, lieux_d_essai(), mut e)
+            assert depot.refuses()?.is_empty()
+            avancer_l_horloge(660)
+            assert tour_grille(sel, lieux_d_essai()) && en_cours("films")?.brut.item == parti
+            suivre_les_fichiers(sel, lieux_d_essai(), mut e)
+            assert depot.refuses()?.map { x => x.detail.clone() } == ["fichier absent"]
+            assert Etat.grille_demandee() && tour_grille(sel, lieux_d_essai())
+            for p in Etat.passages("films") { assert p.brut.item != parti }
+
+            // Le NAS répond autre chose que « introuvable » : on n'en conclut rien, si souvent que ce soit.
+            let suivant = Etat.passages("films")[1].brut.item.clone()
+            std.sys.Fs.write("/n/Films/pas-un-dossier", b"x".to_vec())?
+            let _ = sql"UPDATE fiches SET chemin = '/media/films/pas-un-dossier/x.mkv' WHERE id = $suivant".exec()?
+            for _i in 0..4 { suivre_les_fichiers(sel, lieux_d_essai(), mut e) }
+            assert depot.refuses()?.len() == 1
+            let _ = sql"UPDATE fiches SET chemin = ${"/media/films/$suivant.mkv"} WHERE id = $suivant".exec()?
+
+            // Le dossier entier s'en va : aucun fichier n'y est pour rien.
+            std.sys.Fs.rename("/n/Films", "/n/Films.deplace")?
+            for _i in 0..4 {
+                suivre_les_fichiers(sel, lieux_d_essai(), mut e)
+                avancer_l_horloge(660)
+            }
+            assert depot.refuses()?.len() == 1
+        }
+    }
+}
+
+test "suivi : NAS absent, on ne regarde même pas" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        Carnet.EnMemoire, AtelierFactice(false),
+    } {
+        provide { Etat.EnMemoire(0) } {
+            allumer(["a"])?
+            depot.poser_source("a", "{}")?
+            depot.poser_empreinte("a", "1:1")?
+            // Le dossier du montage, vide, ressemble à un NAS dont tout aurait changé.
+            std.sys.Fs.write("/n/Films/a.mkv", b"autre chose".to_vec())?
+            let e = Echecs.aucun()
+            suivre_les_fichiers("sel", lieux_d_essai(), mut e)
+            assert sql"SELECT count(*) FROM fiches WHERE source IS NOT NULL AND empreinte = '1:1'".scalar<i64>()? == 1
+        }
+    }
+}
+
+test "suivi : un fichier absent, revenu, puis absent de nouveau a encore droit à deux constats" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Atelier.EnMemoire, Etat.EnMemoire(0) } {
+            poser_les_fichiers(["a", "b"])?
+            allumer(["a", "b"])?
+            let sel = depot.secret("noms")?
+            let e = Echecs.aucun()
+            laisser_tourner(mut e)?
+            for parti in [true, false, true] {
+                if parti { std.sys.Fs.rename("/n/Films/a.mkv", "/n/a.mkv")? } else { std.sys.Fs.rename("/n/a.mkv", "/n/Films/a.mkv")? }
+                suivre_les_fichiers(sel, lieux_d_essai(), mut e)
+                avancer_l_horloge(660)
+            }
+            assert depot.refuses()?.is_empty()
+            suivre_les_fichiers(sel, lieux_d_essai(), mut e)
+            assert depot.refuses()?.len() == 1
+        }
+    }
+}
+
+test "suivi : une lecture ratée de l'ancien fichier ne compte pas contre le nouveau" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Atelier.EnMemoire, Etat.EnMemoire(0) } {
+            poser_les_fichiers(["a", "b"])?
+            allumer(["a", "b"])?
+            let sel = depot.secret("noms")?
+            let e = Echecs.aucun()
+            // Chacun rate une fois, puis se lit.
+            std.sys.Fs.write("/ffprobe-casse", b"x".to_vec())?
+            let _ = tout_preparer(mut e)?
+            std.sys.Fs.remove("/ffprobe-casse")?
+            avancer_l_horloge(91)
+            let _ = tout_preparer(mut e)?
+            assert sql"SELECT count(*) FROM fiches WHERE source IS NOT NULL".scalar<i64>()? == 2
+            // Remplacé, il rate une fois : c'est la première.
+            std.sys.Fs.write("/n/Films/a.mkv", b"un autre fichier".to_vec())?
+            suivre_les_fichiers(sel, lieux_d_essai(), mut e)
+            assert tour_grille(sel, lieux_d_essai())
+            std.sys.Fs.write("/ffprobe-casse", b"x".to_vec())?
+            let _ = tout_preparer(mut e)?
+            assert depot.refuses()?.is_empty() && ennui("refus_suspendus") == ""
+        }
+    }
+}
+
+/// Le NAS répond une fois, puis se tait.
+priv layer AtelierQuiSeTait: Atelier needs { std.sys.Fs } {
+    fn examiner(_item: str, _chemin: str) -> video.Source fails { video.Refus } { fail .Perdue }
+    fn controler(_source: video.Source, _dossier: str) -> video.Controle fails { video.Interrompu } { fail video.Interrompu { detail: "essai" } }
+    fn image_fixe(_source: video.Source, _position_ms: i64, _dossier: str, _nom: str) -> video.Prise fails { video.Refus } { fail .Perdue }
+    fn convertir(_depuis: str, _vers: str, _largeur: u64) -> bool { false }
+    fn monte(_l: Lieux) -> bool {
+        let muet = std.sys.Fs.exists("/nas-muet") ?? true
+        std.sys.Fs.write("/nas-muet", b"x".to_vec()) ?? ()
+        !muet
+    }
+}
+
+test "suivi : un dossier fermé n'empêche pas de regarder les suivants, un NAS qui se tait, si" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Etat.EnMemoire(0) } { allumer(["a", "b"])? }
+        poser_les_fichiers(["a", "b"])?
+        // « a » est lu en premier, et son dossier ne s'ouvre pas.
+        std.sys.Fs.write("/n/Films/ferme", b"x".to_vec())?
+        let _ = sql"UPDATE fiches SET chemin = '/media/films/ferme/a.mkv' WHERE id = 'a'".exec()?
+        for id in ["a", "b"] {
+            depot.poser_source(id, "{}")?
+            depot.poser_empreinte(id, "1:1")?
+        }
+        let inchanges = sql"SELECT count(*) FROM fiches WHERE empreinte = '1:1' AND source IS NOT NULL"
+        provide { AtelierQuiSeTait, Etat.EnMemoire(0) } {
+            let e = Echecs.aucun()
+            suivre_les_fichiers("sel", lieux_d_essai(), mut e)
+            assert inchanges.scalar<i64>()? == 2
+        }
+        provide { Atelier.EnMemoire, Etat.EnMemoire(0) } {
+            let e = Echecs.aucun()
+            suivre_les_fichiers("sel", lieux_d_essai(), mut e)
+            assert inchanges.scalar<i64>()? == 1 && depot.refuses()?.is_empty()
+            assert sql"SELECT count(*) FROM fiches WHERE id = 'b' AND source IS NULL".scalar<i64>()? == 1
+        }
+    }
+}

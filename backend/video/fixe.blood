@@ -1,0 +1,61 @@
+/// L'image fixe d'une chaîne : ce qui passe en ce moment, et sa couleur moyenne.
+namespace video
+
+priv const DELAI_FIXE_MS: u64 = 8_000
+/// La hauteur visée en HDR, où il faut un nombre : 640 de large en 16/9.
+priv const HAUTEUR_FIXE: i64 = 360
+
+/// Un nom de fichier que Caddy sait servir, et rien qui sorte du dossier.
+fn nom_sur(nom: str) -> bool {
+    for i in 0..nom.len() {
+        let c = nom.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+        if !ok { return false }
+    }
+    !nom.is_empty() && nom.len() <= 100
+}
+
+/// Un seul ffmpeg, une seule image clé lue, deux sorties : l'image, et un unique pixel, sa moyenne.
+pub fn commande_fixe(s: Source, v: Piste, position_ms: i64, image: str, pixel: str) -> Vec<str> {
+    let a: Vec<str> = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+    let vers = "scale=w=640:h=2*trunc(640/dar/2),setsar=1,format=yuv420p"
+    if !v.sdr {
+        ajouter(mut a, carte_hdr())
+        vers = "${filtre_hdr(v, HAUTEUR_FIXE)},$vers"
+    } else { ajouter(mut a, ["-threads", "2"]) }
+    if position_ms > 0 { ajouter(mut a, ["-ss", secondes(position_ms), "-noaccurate_seek"]) }
+    ajouter(mut a, [
+        "-i", s.chemin.clone(), "-filter_complex", "[0:${v.index}]$vers,split[a][b];[b]scale=1:1:flags=area,format=rgb24[c]",
+        "-map", "[a]", "-frames:v", "1", "-map_metadata", "-1", "-c:v", "libwebp", "-quality", "82", "-f", "webp", image.clone(),
+        "-map", "[c]", "-frames:v", "1", "-f", "rawvideo", pixel.clone(),
+    ])
+    a
+}
+
+/// Prend l'image du programme à `position_ms` et l'écrit dans `dossier/nom.webp`, 640 de large.
+/// Rien ne reste d'un essai raté ; l'image précédente du même nom n'est remplacée qu'à la fin.
+pub fn image_fixe(source: Source, position_ms: i64, dossier: str, nom: str) -> Prise
+    needs { Processus, std.sys.Fs, std.sys.Clock } fails { Refus }
+{
+    if !nom_sur(nom) { fail Refus.Invalide { detail: "nom d'image impossible" } }
+    let .Some(v) = image_de(source) else { fail Refus.Illisible { detail: "aucune image dans ce fichier" } }
+    let (image, pixel, journal) = ("$dossier/$nom.tmp", "$dossier/$nom.rgb", "$dossier/$nom.err")
+    let position = std.num.clamp(position_ms, 0, std.num.max(source.duree_ms - 1000, 0))
+    let issue: Result<Prise, str> = try {
+        creer_dossier(dossier)?
+        let fin = executer(commande_fixe(source, v, position, image, pixel), journal, DELAI_FIXE_MS) { true }?
+        if fin != .Code(0) { fail Panne { detail: derniere_ligne(journal, source.chemin) } }
+        let p = std.sys.Fs.read(pixel)?
+        if p.len() != 3 { fail Panne { detail: "aucune image à cet instant" } }
+        std.sys.Fs.rename(image, "$dossier/$nom.webp")?
+        .Ok(Prise { fichier: "$nom.webp", rouge: p[0], vert: p[1], bleu: p[2] })
+    } catch {
+        Panne { detail } => .Err(detail),
+        std.sys.IoError { kind, .. } => .Err("$kind"),
+    }
+    for f in [image, pixel, journal] { let _ = effacer(f) }
+    match move issue {
+        .Ok(p) => p,
+        .Err(detail) => fail Refus.Illisible { detail },
+    }
+}

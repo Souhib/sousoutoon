@@ -1,0 +1,20 @@
+# Généré par deploy/install-release.sh. Ne pas modifier sur le serveur.
+[Unit]
+Description=sousoutoon+ : sauvegarde de la base
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=@USER@
+Nice=15
+IOSchedulingClass=idle
+UMask=0077
+ExecStart=/usr/bin/bash @ROOT@/current/deploy/sauvegarde.sh @ROOT@
+# oneshot n'a pas de limite de durée par défaut.
+TimeoutStartSec=15min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindPaths=@ROOT@
+PrivateTmp=yes

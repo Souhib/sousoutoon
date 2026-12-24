@@ -1,0 +1,142 @@
+/// Point d'entrée : réglages, assemblage, arrêt propre.
+namespace antenne
+
+/// Un ouvrier est pris le temps que ffmpeg écrive un segment ; il en faut plus que de spectateurs.
+priv const OUVRIERS: u64 = 48
+/// La base répond en une milliseconde : quelques connexions suffisent à tout le monde.
+priv const CONNEXIONS: u64 = 12
+/// La moitié des 1 024 descripteurs d'un service : l'autre reste à la base, aux fichiers et à ffmpeg.
+priv const NAVIGATEURS: u64 = 512
+
+@derive(Show)
+priv enum Arret { Reglage { detail: str }, Service { detail: str } }
+
+/// Ce qui attend : tailscaled, la base, ffmpeg.
+pub layer Travail(poste: Poste, bassin: sql.pg.Pool): http.WorkerHandler needs {
+    Etat, Carnet, Atelier, Tailnet, video.Regie, http.SseHub,
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio,
+} {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        provide { sql.pg.Pooled(bassin) } { repondre(poste, meta.route_id, req, depot.maintenant_ms()) }
+    }
+}
+
+priv fn ouvrir_bassin(c: Config) -> sql.pg.Pool fails { Arret } {
+    let acces = pg.Config.from_url(c.bd) catch { _ => fail Arret.Reglage { detail: "SOUSOUTOON_BD : adresse illisible" } }
+    acces.password = c.bd_mdp.clone()
+    acces.application_name = "sousoutoon"
+    // Une base arrêtée refuse tout de suite ; une base figée, au bout de trois secondes.
+    acces.connect_timeout_ms = 3_000
+    let reglage = sql.pg.PoolConfig.from_pg(acces)
+    // Sans cet essai, la première requête après un redémarrage de PostgreSQL échoue sur une connexion morte.
+    reglage.test_on_checkout = true
+    reglage.max_size = CONNEXIONS
+    reglage.acquire_timeout_ms = 3_000
+    sql.pg.Pool.open(reglage) catch { e => fail Arret.Service { detail: "bassin de connexions : ${nature_sql(e)}" } }
+}
+
+/// Jellyfin et le jeu voisin sont sur cette machine, en clair : les deux verrous par défaut sont à lever.
+priv fn vers_la_machine() -> http.ClientReactorConfig {
+    http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)
+}
+
+/// Ouvre tout ce qui peut échouer avant de prendre le port : une fois le serveur créé, il ne doit plus
+/// rien y avoir de faillible jusqu'à `run_on_signals`.
+priv fn servir(c: Config) needs { std.sys.Host, std.tasks.Tasks, http.HostLookup } fails { Arret } {
+    let depart_ms = depot.maintenant_ms()
+    let lieux = Lieux { cache: c.cache.clone(), nas: c.nas.clone(), dossiers: c.dossiers.clone() }
+    let poste = Poste { origine: c.origine.clone(), admin: c.admin.clone(), release: c.release.clone(), depart_ms, lieux: lieux.clone() }
+    let chantier = Chantier { acces: Acces.new(c.jellyfin, c.cle, c.bibliotheques), lieux: lieux.clone(), salles: c.salles.clone() }
+    for d in ["images", "fixes", "flux", "prep"] {
+        std.sys.Fs.make_dir_all("${c.cache}/$d") catch {
+            std.sys.IoError { kind, .. } => fail Arret.Reglage { detail: "SOUSOUTOON_CACHE : « ${c.cache} » n'est pas inscriptible ($kind)" },
+        }
+    }
+    try {
+        // Avant tout autre fil : sous Linux, le masque des signaux s'hérite à la création.
+        let signaux = std.sys.Signals.open([.Int, .Term])?
+        defer signaux.close() ?? ()
+        let bassin = ouvrir_bassin(c)?
+        defer bassin.close()
+        provide {
+            http.SseHub.Memory(http.SseHubConfig {}),
+            http.Client.Reactor(vers_la_machine()),
+            Tailnet.Tailscaled(c.tailscaled),
+            Carnet.EnMemoire,
+            video.Processus.Vivants,
+            Atelier.Vivant,
+            video.Regie.Vivante("${c.cache}/flux"),
+        } {
+            provide { Etat.EnMemoire(depart_ms.to_u64()) } {
+                // Les restes d'un arrêt brutal.
+                video.Regie.arreter()
+                provide { Travail(poste, bassin) } { ecouter(c, chantier, bassin, signaux)? }
+                video.Regie.arreter()
+            }
+        }
+        dire("antenne : arrêt propre")
+    } catch {
+        std.sys.IoError { kind, path } => fail Arret.Service { detail: "$kind $path" },
+        Arret.Service { detail } => fail Arret.Service { detail },
+        Arret.Reglage { detail } => fail Arret.Reglage { detail },
+    }
+}
+
+/// Le réacteur sur ce fil, les ouvriers et le fond à côté. Revient après SIGTERM.
+priv fn ecouter(c: Config, chantier: Chantier, bassin: sql.pg.Pool, signaux: std.sys.SignalWatcher) needs {
+    Etat, Carnet, Atelier, video.Regie, http.SseHub, http.Client, http.WorkerHandler,
+    std.sys.Host, std.tasks.Tasks,
+} fails { Arret, std.sys.IoError } {
+    let equipe = http.WorkerPool.new(http.WorkerConfig {
+        offload: http.OffloadOptions { max_in_flight: 512, retry_after_secs: .Some(2) },
+        workers: OUVRIERS,
+        max_response_bytes: 8 * 1024 * 1024,
+    }) catch { _ => fail Arret.Service { detail: "$OUVRIERS ouvriers, c'est trop pour cette machine" } }
+    defer equipe.release()
+    let (serveur, poignee) = http.BoundServer.bind(http.ServerConfig {
+        port: c.port,
+        max_conns: NAVIGATEURS,
+        drain_ms: 3_000,
+        config: http.Config { max_body: 4_096 },
+    })?
+    defer poignee.release()
+    dire("antenne : release ${c.release}, http://127.0.0.1:${poignee.port()}")
+    let panne: Option<str> = scope {
+        let ouvriers = fork { equipe.run() }
+        let fond = fork { provide { sql.pg.Pooled(bassin) } { animer(chantier, poignee) } }
+        let fin: Option<str> = provide { http.WorkerLane.FromPool(equipe), Facade, http.Ticker.None, http.PipeLane.None } {
+            try {
+                serveur.run_on_signals(signaux)?
+                .None
+            } catch {
+                std.sys.IoError { kind, .. } => .Some("$kind"),
+                conflit => .Some("$conflit"),
+            }
+        }
+        // Sans ces deux gestes, la portée attendrait ses enfants pour toujours.
+        fond.cancel()
+        equipe.close()
+        ouvriers.join_ok()
+        fin
+    }
+    if panne is .Some(detail) { fail Arret.Service { detail } }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { http.DnsLookup, std.tasks.PoolTasks } {
+        try {
+            let c = lire_config() catch { Faux { detail } => fail Arret.Reglage { detail } }
+            servir(c)?
+            0
+        } catch {
+            Arret.Reglage { detail } => {
+                std.sys.Stdio.eprintln("antenne : réglage faux, $detail")
+                2
+            },
+            Arret.Service { detail } => {
+                std.sys.Stdio.eprintln("antenne : arrêt, $detail")
+                1
+            },
+        }
+    }
+}

@@ -1,0 +1,154 @@
+namespace video
+
+fn sur4(v: u64) -> Vec<u8> { [((v >> 24) & 0xFF).to_u8(), ((v >> 16) & 0xFF).to_u8(), ((v >> 8) & 0xFF).to_u8(), (v & 0xFF).to_u8()] }
+fn sur8(v: u64) -> Vec<u8> { bout_a_bout([sur4(v >> 32), sur4(v & 0xFFFF_FFFF)]) }
+
+fn mp4(nom: [u8], contenu: [u8]) -> Vec<u8> {
+    let o = sur4(contenu.len() + 8)
+    for c in nom { o.push(c) }
+    for c in contenu { o.push(c) }
+    o
+}
+
+/// Des nombres de 32 bits à la suite.
+fn mots32(xs: [u64]) -> Vec<u8> {
+    let o: Vec<Vec<u8>> = [sur4(x) for x in xs]
+    bout_a_bout(o)
+}
+
+/// Une piste d'en-tête : son numéro, son genre, son horloge, et ce que sa liste d'édition retire.
+priv fn piste_mp4(numero: u64, genre: u64, par_seconde: u64, retrait: u64) -> Vec<u8> {
+    let hdlr = mp4(b"hdlr", mots32([0, 0, genre, 0, 0, 0]))
+    let mdhd = mp4(b"mdhd", mots32([0, 0, 0, par_seconde, 0, 0]))
+    let tkhd = mp4(b"tkhd", mots32([0, 0, 0, numero, 0, 0]))
+    let elst = mp4(b"elst", mots32([0, 2, 500, 0xFFFF_FFFF, 65536, 0, retrait, 65536]))
+    mp4(b"trak", bout_a_bout([tkhd, mp4(b"edts", elst), mp4(b"mdia", bout_a_bout([mdhd, hdlr]))]))
+}
+
+/// L'`init.mp4` d'une passe : le son d'abord, puis l'image, à 16 000 battements par seconde.
+fn init_mp4() -> Vec<u8> {
+    bout_a_bout([mp4(b"ftyp", b"iso5"), mp4(b"moov", bout_a_bout([piste_mp4(1, 0x736F_756E, 48_000, 0), piste_mp4(2, VIDE, 16_000, 1_334)]))])
+}
+
+priv fn traf(piste: u64, tfdt: u64, decalage: u64, duree: u64) -> Vec<u8> {
+    let tete = mp4(b"tfhd", mots32([0x20_000, piste]))
+    let horloge = mp4(b"tfdt", bout_a_bout([sur4(0x0100_0000), sur8(tfdt)]))
+    // Décalage des données, durée, taille, drapeaux et décalage d'affichage de chaque échantillon.
+    let suite = mp4(b"trun", mots32([0x0100_0F01, 1, 200, duree, 4, 0, decalage]))
+    mp4(b"traf", bout_a_bout([tete, horloge, suite]))
+}
+
+/// Un morceau dont l'image commence à `ms`, avec un son qui commence à `son` (négatif au tout début).
+fn morceau_mp4(ms: i64, son: u64) -> Vec<u8> { morceau_avance(ms, son, 40, 1_334) }
+
+/// Le même, dont la première image dure `duree_ms` et s'affiche `decalage` battements après son décodage.
+priv fn morceau_avance(ms: i64, son: u64, duree_ms: u64, decalage: u64) -> Vec<u8> {
+    let image = (ms * 16).to_u64()
+    bout_a_bout([
+        mp4(b"styp", b"msdh"),
+        mp4(b"moof", bout_a_bout([mp4(b"mfhd", sur8(1)), traf(1, son, 0, 1_024), traf(2, image, decalage, duree_ms * 16)])),
+        mp4(b"mdat", b"octets $ms de l'image"),
+    ])
+}
+
+/// −1024 battements, comme l'AAC réencodé au début d'un programme.
+const AVANT_ZERO: u64 = 0xFFFF_FFFF_FFFF_FC00
+
+test "l'horloge de l'image se lit dans l'en-tête, pas celle du son" {
+    assert lire_init(init_mp4())? == Horloge { piste: 2, par_seconde: 16_000, retrait: 1_334 }
+}
+
+test "l'instant d'un morceau est celui de sa première image affichée" {
+    provide { std.sys.MemFs } {
+        let h = lire_init(init_mp4())?
+        for ms in [0i64, 40, 1001, 3_723_456] {
+            std.sys.Fs.write("/m.mp4", morceau_mp4(ms, 5))?
+            assert preparer_morceau("/m.mp4", h, [])? == .Some(Instant { ms, corps: 12 })
+        }
+    }
+}
+
+priv fn ou(ms: i64, jeu: i64) -> i64 { caler([0, 31_365, 36_078, 45_838, 45_880], Tete { ms, jeu }) }
+
+test "un morceau se range à son image clé, même avancée par ffmpeg pour boucher un trou" {
+    assert ou(31_365, 41) == 31_365 && ou(31_350, 41) == 31_365 && ou(31_400, 41) == 31_365
+    // Deux images manquaient avant la clé : le cas d'un vrai fichier.
+    assert ou(35_994, 126) == 36_078
+    // Trois secondes d'image fixe avant la clé.
+    assert ou(33_100, 3_000) == 36_078
+    // Une clé que l'index ne connaît pas reste où elle est.
+    assert ou(33_100, 41) == 33_100 && ou(60_000, 41) == 60_000
+    // Deux clés voisines : la plus proche, et à égalité la seconde.
+    assert ou(45_838, 42) == 45_838 && ou(45_880, 42) == 45_880 && ou(45_859, 42) == 45_880
+}
+
+test "une image clé qui a perdu son décalage d'affichage le retrouve, d'après l'index" {
+    provide { std.sys.MemFs } {
+        let h = lire_init(init_mp4())?
+        // Vraie image clé à 1 396,480 s, que ffmpeg date de son décodage, 84 ms plus tôt.
+        let perdu = morceau_avance(1_396_396 + 83, 5, 42, 0)
+        std.sys.Fs.write("/m.mp4", perdu)?
+        assert preparer_morceau("/m.mp4", h, [1_388_514, 1_396_480, 1_398_690])? == .Some(Instant { ms: 1_396_480, corps: 12 })
+        let repare = std.sys.Fs.read("/m.mp4")?
+        assert repare == morceau_avance(1_396_396 + 83, 5, 42, 84 * 16)
+        // Une seconde lecture ne le décale pas encore.
+        assert preparer_morceau("/m.mp4", h, [1_388_514, 1_396_480, 1_398_690])? == .Some(Instant { ms: 1_396_480, corps: 12 })
+        assert std.sys.Fs.read("/m.mp4")? == repare
+        // Avancée pour boucher un trou, elle reste où elle est : la remettre en place rouvrirait le trou.
+        let avancee = morceau_avance(35_994, 5, 126, 1_334)
+        std.sys.Fs.write("/m.mp4", avancee)?
+        assert preparer_morceau("/m.mp4", h, [36_078])? == .Some(Instant { ms: 36_078, corps: 12 })
+        assert std.sys.Fs.read("/m.mp4")? == avancee
+    }
+}
+
+test "une horloge négative est remise à zéro dans le fichier, et rien d'autre ne change" {
+    provide { std.sys.MemFs } {
+        let h = lire_init(init_mp4())?
+        std.sys.Fs.write("/m.mp4", morceau_mp4(0, AVANT_ZERO))?
+        let _ = preparer_morceau("/m.mp4", h, [])?
+        assert std.sys.Fs.read("/m.mp4")? == morceau_mp4(0, 0)
+        assert preparer_morceau("/m.mp4", h, [])? == .Some(Instant { ms: 0, corps: 12 })
+    }
+}
+
+test "un en-tête ou un morceau abîmé rend une réponse, jamais un arrêt" {
+    provide { std.sys.MemFs } {
+        let h = lire_init(init_mp4())?
+        let init = init_mp4()
+        for n in 0..init.len() {
+            let _ = (try lire_init(init.slice(0, n))).is_ok()
+            for v in [0u8, 1, 0x7F, 0x80, 0xFF] {
+                let o = init.clone()
+                o[n] = v
+                let _ = (try lire_init(o)).is_ok()
+            }
+        }
+        let m = morceau_mp4(1000, AVANT_ZERO)
+        for n in 0..m.len() {
+            for v in [0u8, 1, 0x7F, 0x80, 0xFF] {
+                let o = m.clone()
+                o[n] = v
+                std.sys.Fs.write("/m.mp4", if v == 0 { m.slice(0, n) } else { o })?
+                let _: Option<Instant> = try { preparer_morceau("/m.mp4", h, [])? } catch {
+                    Abime { .. } => .None,
+                    std.sys.IoError { .. } => .None,
+                }
+            }
+        }
+    }
+}
+
+test "fusionner colle les corps, sans ce qui les précède, et ne laisse pas de fichier à moitié fait" {
+    provide { std.sys.MemFs } {
+        let (a, b) = (morceau_mp4(0, 0), morceau_mp4(500, 0))
+        std.sys.Fs.write("/a.mp4", a)?
+        std.sys.Fs.write("/b.mp4", b)?
+        fusionner([("/a.mp4", 12), ("/b.mp4", 12)], "/s.tmp", "/s.mp4")?
+        assert std.sys.Fs.read("/s.mp4")? == bout_a_bout([a.slice(12, a.len()), b.slice(12, b.len())])
+        assert (try fusionner([("/a.mp4", 12), ("/absent.mp4", 12)], "/t.tmp", "/t.mp4")).is_err()
+        assert !std.sys.Fs.exists("/s.tmp")?
+        assert !std.sys.Fs.exists("/t.tmp")?
+        assert !std.sys.Fs.exists("/t.mp4")?
+    }
+}

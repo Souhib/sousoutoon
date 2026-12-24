@@ -1,0 +1,169 @@
+namespace video
+
+/// Un élément EBML : identifiant, taille sur huit octets, contenu.
+fn ebml(id: u64, contenu: [u8]) -> Vec<u8> {
+    let o: Vec<u8> = []
+    let i: u64 = 4
+    while i > 0 {
+        i -= 1
+        let c = (id >> (8 * i)) & 0xFF
+        if c != 0 || !o.is_empty() { o.push(c.to_u8()) }
+    }
+    o.push(1)
+    i = 7
+    while i > 0 {
+        i -= 1
+        o.push(((contenu.len() >> (8 * i)) & 0xFF).to_u8())
+    }
+    for c in contenu { o.push(c) }
+    o
+}
+
+fn ebml_entier(id: u64, v: u64) -> Vec<u8> {
+    let o: Vec<u8> = []
+    let i: u64 = 8
+    while i > 0 {
+        i -= 1
+        o.push(((v >> (8 * i)) & 0xFF).to_u8())
+    }
+    ebml(id, o)
+}
+
+fn bout_a_bout(morceaux: [Vec<u8>]) -> Vec<u8> {
+    let o: Vec<u8> = []
+    for m in morceaux { for c in m { o.push(c) } }
+    o
+}
+
+priv fn reperer(id: u64, position: u64) -> Vec<u8> { ebml(ID_SEEK, bout_a_bout([ebml_entier(ID_SEEK_ID, id), ebml_entier(ID_SEEK_POSITION, position)])) }
+
+/// Un mkv minuscule : une affiche, un son, une image, et ses images clés rangées après les paquets.
+fn petit_mkv(cles_ms: [i64], duree_ms: i64, avec_cues: bool) -> Vec<u8> { mkv_hevc(cles_ms, duree_ms, avec_cues, hvcc(b"\x40\x01\x0c\x01\xff\x90\x09")) }
+
+/// Un `hvcC` à trois jeux de paramètres : ce VPS, un SPS et un PPS sains.
+priv fn hvcc(vps: [u8]) -> Vec<u8> {
+    let o = mots32([0, 0, 0, 0, 0, 2]).slice(0, 23)
+    o[22] = 3
+    for (genre, jeu) in [(32u8, vps), (33u8, b"\x42\x01\x01\x80"), (34u8, b"\x44\x01\xc1\x73")] {
+        for c in [genre, 0, 1, 0, jeu.len().to_u8()] { o.push(c) }
+        for c in jeu { o.push(c) }
+    }
+    o
+}
+
+priv fn mkv_hevc(cles_ms: [i64], duree_ms: i64, avec_cues: bool, en_tete: Vec<u8>) -> Vec<u8> {
+    let info = ebml(ID_INFO, bout_a_bout([ebml_entier(ID_ECHELLE, 1_000_000), ebml_entier(ID_DUREE, std.f64.to_bits(duree_ms.to_f64()))]))
+    let affiche = ebml(ID_PISTE, bout_a_bout([ebml_entier(ID_PISTE_NUMERO, 3), ebml_entier(ID_PISTE_GENRE, 1), ebml(ID_PISTE_CODEC, b"V_MJPEG")]))
+    let son = ebml(ID_PISTE, bout_a_bout([ebml_entier(ID_PISTE_NUMERO, 2), ebml_entier(ID_PISTE_GENRE, 2), ebml(ID_PISTE_CODEC, b"A_AAC")]))
+    let image = ebml(ID_PISTE, bout_a_bout([ebml_entier(ID_PISTE_NUMERO, 1), ebml_entier(ID_PISTE_GENRE, 1), ebml(ID_PISTE_CODEC, b"V_MPEGH/ISO/HEVC"), ebml(ID_PISTE_EN_TETE, en_tete)]))
+    let pistes = ebml(ID_PISTES, bout_a_bout([affiche, son, image]))
+    let paquets = ebml(ID_CLUSTER, b"des images et du son")
+    let points: Vec<Vec<u8>> = []
+    for c in cles_ms {
+        // Une clé du son ne doit rien ajouter.
+        points.push(ebml(ID_CUE_POINT, bout_a_bout([ebml_entier(ID_CUE_TEMPS, c.to_u64() + 7), ebml(ID_CUE_PISTES, ebml_entier(ID_CUE_PISTE, 2))])))
+        points.push(ebml(ID_CUE_POINT, bout_a_bout([ebml_entier(ID_CUE_TEMPS, c.to_u64()), ebml(ID_CUE_PISTES, ebml_entier(ID_CUE_PISTE, 1))])))
+    }
+    let cues = ebml(ID_CUES, bout_a_bout(points))
+    // La taille d'un SeekHead ne dépend pas des positions qu'il contient.
+    let tete = ebml(ID_SEEK_HEAD, reperer(ID_CUES, 0)).len()
+    let guide = ebml(ID_SEEK_HEAD, reperer(ID_CUES, tete + info.len() + pistes.len() + paquets.len()))
+    let morceaux: Vec<Vec<u8>> = if avec_cues { [guide, info, pistes, paquets, cues] } else { [info, pistes, paquets] }
+    bout_a_bout([ebml(ID_EBML, []), ebml(ID_SEGMENT, bout_a_bout(morceaux))])
+}
+
+priv fn indexer(o: Vec<u8>) -> Option<Index> needs { std.sys.Fs } fails { Abime, std.sys.IoError } {
+    std.sys.Fs.write("/f.mkv", o)?
+    index_mkv("/f.mkv")?
+}
+
+/// Refusé proprement : `.None`.
+priv fn essayer(o: Vec<u8>) -> Option<Option<Index>> needs { std.sys.Fs } {
+    try { .Some(indexer(o)?) } catch {
+        Abime { .. } => .None,
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+test "index : les images clés de la bonne piste, triées, sans double, au-delà des paquets" {
+    provide { std.sys.MemFs } {
+        let i = indexer(petit_mkv([0, 2002, 2002, 4004, 1001], 5500, true))?
+        assert i == .Some(Index { cles_ms: [0, 1001, 2002, 4004], duree_ms: 5500 })
+    }
+}
+
+test "index : un mkv sans Cues est sain mais sans index" {
+    provide { std.sys.MemFs } { assert indexer(petit_mkv([0, 1000], 5000, false))? is .None }
+}
+
+test "index : un hevc dont l'en-tête est coupé ne se copie pas" {
+    provide { std.sys.MemFs } {
+        // La fin d'un VPS coupé net, tel qu'on l'a trouvé dans de vrais fichiers.
+        assert indexer(mkv_hevc([0, 1000], 5000, true, hvcc(b"\x40\x01\x0c\x00\x06\x40\x00\x03\x00\x00\x03")))? is .None
+        assert indexer(mkv_hevc([0, 1000], 5000, true, []))? is .None
+    }
+}
+
+test "index : un hevc dont l'en-tête n'a aucun jeu de paramètres ne se copie pas" {
+    provide { std.sys.MemFs } {
+        // Tel qu'on l'a trouvé aussi : 23 octets, et zéro jeu annoncé.
+        assert indexer(mkv_hevc([0, 1000], 5000, true, mots32([0, 0, 0, 0, 0, 0]).slice(0, 23)))? is .None
+        // Le PPS manque.
+        let sans_pps = hvcc(b"\x40\x01\x0c\x01\xff\x90\x09")
+        sans_pps[22] = 2
+        assert indexer(mkv_hevc([0, 1000], 5000, true, sans_pps))? is .None
+    }
+}
+
+test "index : une échelle de temps inhabituelle est respectée" {
+    provide { std.sys.MemFs } {
+        let o = petit_mkv([0, 1000], 5000, true)
+        let ici = std.bytes.find(o, 0, o.len(), ebml_entier(ID_ECHELLE, 1_000_000))
+        let neuf = ebml_entier(ID_ECHELLE, 500_000)
+        for k in 0..neuf.len() { o[ici + k] = neuf[k] }
+        assert indexer(o)? == .Some(Index { cles_ms: [0, 500], duree_ms: 2500 })
+    }
+}
+
+test "index : un fichier coupé n'importe où rend une réponse, jamais un arrêt" {
+    provide { std.sys.MemFs } {
+        let o = petit_mkv([0, 1000, 2000], 3000, true)
+        for n in 0..o.len() {
+            // Sans la fin du fichier, les Cues manquent : on ne doit pas en inventer.
+            assert !(essayer(o.slice(0, n)) is .Some(.Some(_)))
+        }
+    }
+}
+
+test "index : un octet faux, où qu'il soit, rend une réponse, jamais un arrêt" {
+    provide { std.sys.MemFs } {
+        let sain = petit_mkv([0, 1000], 3000, true)
+        let vus: u64 = 0
+        for n in 0..sain.len() {
+            for v in [0u8, 1, 0x40, 0x7F, 0x80, 0xFE, 0xFF] {
+                let o = sain.clone()
+                o[n] = v
+                if essayer(o) is .Some(.Some(i)) {
+                    assert i.duree_ms >= 0
+                    for k in 1..i.cles_ms.len() { assert i.cles_ms[k] > i.cles_ms[k - 1] }
+                }
+                vus += 1
+            }
+        }
+        assert vus > 3000
+    }
+}
+
+test "index : ce qui n'est pas un mkv est refusé" {
+    provide { std.sys.MemFs } {
+        assert essayer([]) is .None
+        assert essayer(ebml(ID_EBML, b"rien d'autre")) is .None
+        assert essayer(ebml(ID_INFO, b"autre chose")) is .None
+        assert essayer(petit_mkv([], 1000, true)) == .Some(.None)
+        let absent = try { index_mkv("/absent.mkv")? is .None } catch {
+            Abime { .. } => false,
+            std.sys.IoError { kind, .. } => kind is .NotFound,
+        }
+        assert absent
+    }
+}

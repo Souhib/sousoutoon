@@ -1,0 +1,5 @@
+/// La vidéo : index des mkv, choix copie/repli, commandes ffmpeg, passes partagées, images fixes, contrôle.
+Package {
+    name: "video"
+    caps: [.Clock, .Fs, .Process, .Random, .Stdio]
+}

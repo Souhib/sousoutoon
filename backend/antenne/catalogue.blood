@@ -1,0 +1,148 @@
+/// Des bibliothèques de Jellyfin aux fiches qu'on garde. Les règles des chaînes, elles, sont dans le
+/// paquet `jellyfin`.
+namespace antenne
+
+/// Une bibliothèque lue en entier. `ecartes` : les noms des éléments que la base refuserait.
+pub struct Lecture { pub titres: Vec<depot.FicheTitre>, pub fiches: Vec<depot.Fiche>, pub ecartes: Vec<str> }
+
+/// Le dossier d'un chemin, sans barre finale. Vide s'il n'y en a pas.
+priv fn dossier_de(chemin: str) -> str {
+    let i = chemin.len()
+    while i > 0 {
+        i -= 1
+        if chemin.byte(i) == '/' { return chemin[0..i].clone() }
+    }
+    ""
+}
+
+/// Le chemin sans l'extension du fichier.
+priv fn sans_extension(chemin: str) -> str {
+    let i = chemin.len()
+    while i > 0 {
+        i -= 1
+        let c = chemin.byte(i)
+        if c == '/' { return chemin.clone() }
+        if c == '.' { return chemin[0..i].clone() }
+    }
+    chemin.clone()
+}
+
+priv fn vue(item: str, etiquette: Option<str>) -> Option<Vue> {
+    let .Some(e) = etiquette else { return .None }
+    // L'étiquette va dans une adresse : Jellyfin donne de l'hexadécimal, rien d'autre ne passe.
+    if !est_identifiant(e) || !est_identifiant(item) { return .None }
+    .Some(Vue { item: item.clone(), etiquette: e.clone() })
+}
+
+/// Un identifiant de Jellyfin : de l'hexadécimal, avec ou sans tirets.
+pub fn est_identifiant(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '-') { return false }
+    }
+    true
+}
+
+priv fn vues_de_l_element(e: jellyfin.Element, dossier: str, base: str) -> Vues {
+    let primaire: Option<str> = if e.image_tags is .Some(i) { i.primary.clone() } else { .None }
+    let logo: Option<str> = if e.image_tags is .Some(i) { i.logo.clone() } else { .None }
+    let fonds: Vec<str> = if e.backdrop_image_tags is .Some(f) { f.clone() } else { [] }
+    Vues {
+        dossier: dossier.clone(), base: base.clone(),
+        fond: vue(e.id, fonds.get_cloned(0)), affiche: vue(e.id, primaire), logo: vue(e.id, logo),
+    }
+}
+
+priv fn fiche_titre(e: jellyfin.Element) -> depot.FicheTitre {
+    let genres: Vec<str> = if e.genres is .Some(g) { g.clone() } else { [] }
+    let tmdb: Option<str> = if e.provider_ids is .Some(p) { p.tmdb.clone() } else { .None }
+    depot.FicheTitre {
+        id: e.id.clone(), nom: e.name.clone(), nom_original: e.original_title.clone(), resume: e.overview.clone(),
+        annee: e.production_year, genres: std.json.encode(genres), tmdb,
+    }
+}
+
+/// Garde ce que la base acceptera, et note le nom du reste : un seul texte abîmé ferait perdre toute la bibliothèque.
+priv fn recevables(tous: [jellyfin.Element], mut ecartes: Vec<str>) -> Vec<jellyfin.Element> {
+    for e in tous { if e.porte_un_nul() { ecartes.push(e.name.replace("\0", "")) } }
+    [e.clone() for e in tous if !e.porte_un_nul()]
+}
+
+/// `lus` : les séries, ou les films. `episodes_lus` : vide pour les films.
+pub fn composer(regle: Regle, lus: [jellyfin.Element], episodes_lus: [jellyfin.Element]) -> Lecture {
+    let ecartes: Vec<str> = []
+    let titres = recevables(lus, mut ecartes)
+    let episodes = recevables(episodes_lus, mut ecartes)
+    let retenus = match regle {
+        .PremierEpisode => jellyfin.premiers_episodes(episodes),
+        .TousLesEpisodes => jellyfin.tous_les_episodes(episodes),
+        .Unitaires => jellyfin.unitaires(titres),
+    }
+    let l = Lecture { titres: [fiche_titre(t) for t in titres], fiches: [], ecartes }
+
+    // Plusieurs films dans un même dossier : un `poster.jpg` n'y dit pas de qui il est.
+    let par_dossier: Map<str, u64> = Map.new()
+    let rang_titre: Map<str, u64> = Map.new()
+    for i in 0..titres.len() {
+        let t = titres[i]
+        let _ = rang_titre.insert(t.id.clone(), i)
+        let d = dossier_de(t.path ?? "")
+        let _ = par_dossier.insert(d.clone(), (par_dossier.lookup(d) ?? 0) + 1)
+    }
+    let rang_episode: Map<str, u64> = Map.new()
+    for i in 0..episodes.len() { let _ = rang_episode.insert(episodes[i].id.clone(), i) }
+
+    for r in retenus {
+        // Une série absente de la liste vient d'apparaître : elle sera là au prochain passage.
+        let .Some(it) = rang_titre.lookup(r.id) else { continue }
+        let t = titres[it]
+        for d in r.diffusables {
+            let est_film = regle is .Unitaires
+            let rang: Option<u64> = if est_film { .Some(it) } else { rang_episode.lookup(d.id) }
+            let .Some(ie) = rang else { continue }
+            let e = if est_film { t } else { episodes[ie] }
+            // Un épisode annoncé mais pas encore arrivé n'a pas de fichier.
+            let .Some(chemin) = e.path else { continue }
+            let vues = if est_film {
+                let dossier = dossier_de(chemin)
+                vues_de_l_element(t, if (par_dossier.lookup(dossier) ?? 0) == 1 { dossier } else { "" }, sans_extension(chemin))
+            } else {
+                vues_de_l_element(t, t.path ?? "", "")
+            }
+            l.fiches.push(depot.Fiche {
+                id: d.id.clone(), titre: r.id.clone(), nom: e.name.clone(),
+                nom_titre: if est_film { .None } else { .Some(t.name.clone()) },
+                resume: e.overview.clone(), annee: e.production_year,
+                saison: if est_film { .None } else { e.parent_index_number },
+                episode: if est_film { .None } else { e.index_number },
+                duree_ms: d.duree_ms, chemin: chemin.clone(), images: std.json.encode(vues),
+                refus: if std.text.lower(chemin).ends_with(".iso") { .Some("image disque (.iso)") } else { .None },
+            })
+        }
+    }
+    l
+}
+
+/// Lit une bibliothèque chez Jellyfin. Une requête à la fois, par pages : quelques secondes pour le tout.
+pub fn lire_bibliotheque(a: Acces, d: Definition) -> Lecture needs { http.Client } fails { Panne } {
+    let b = a.bibliotheque(d.id)?
+    match d.regle {
+        .Unitaires => composer(d.regle, a.lister(b, "Movie", "")?, []),
+        // Les hors-séries et la saison 1 suffisent à trouver par où commencer.
+        .PremierEpisode => {
+            let series = a.lister(b, "Series", "")?
+            let episodes = a.lister(b, "Episode", "&ParentIndexNumber=0")?
+            for e in a.lister(b, "Episode", "&ParentIndexNumber=1")? { episodes.push(e.clone()) }
+            composer(d.regle, series, episodes)
+        },
+        .TousLesEpisodes => composer(d.regle, a.lister(b, "Series", "")?, a.lister(b, "Episode", "")?),
+    }
+}
+
+/// Faut-il croire ce catalogue ? Un disque débranché côté Jellyfin vide une bibliothèque d'un coup.
+/// Une grosse perte n'est crue que si elle dure ; une bibliothèque qui se vide, jamais. On compte des fichiers.
+pub fn credible(avant: u64, apres: u64, durable: bool) -> bool {
+    if apres == 0 { return avant == 0 }
+    apres * 2 >= avant || durable
+}

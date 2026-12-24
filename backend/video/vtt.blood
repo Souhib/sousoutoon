@@ -1,0 +1,42 @@
+/// Nettoyer un WebVTT écrit par ffmpeg : les restes de mise en forme ASS ne se lisent pas.
+namespace video
+
+/// Un dessin vectoriel ASS (`m 0 0 l 100 0 …`) : ffmpeg en laisse les coordonnées dans le texte.
+priv fn est_dessin(ligne: str) -> bool {
+    let mots = ligne.split(" ")
+    if mots.len() < 5 || mots[0] != "m" { return false }
+    for m in mots {
+        for i in 0..m.len() {
+            let c = m.byte(i)
+            let chiffre = (c >= '0' && c <= '9') || c == '.' || c == '-'
+            if !chiffre && !(m.len() == 1 && "mnlbspc".contains(m)) { return false }
+        }
+    }
+    true
+}
+
+/// Enlève `{\…}` et rend la ligne. Une accolade sans barre est du texte : on n'y touche pas.
+priv fn sans_balises(ligne: str) -> str {
+    if !ligne.contains("{\\") { return ligne.clone() }
+    let s = ""
+    let reste = ligne.clone()
+    loop {
+        let a = reste.find("{\\") catch { std.NotFound => { s.push(reste); return s } }
+        let b = reste.find_from("}", a) catch { std.NotFound => { s.push(reste[0..a]); return s } }
+        s.push(reste[0..a])
+        reste = reste[b + 1..reste.len()].clone()
+    }
+}
+
+pub fn nettoyer_vtt(texte: str) -> str {
+    let s = ""
+    for l in texte.lines() {
+        let propre = sans_balises(l)
+        if est_dessin(propre.trim()) { continue }
+        s.push(propre)
+        s.push("\n")
+    }
+    s
+}
+
+pub fn a_des_repliques(texte: str) -> bool { texte.contains(" --> ") }

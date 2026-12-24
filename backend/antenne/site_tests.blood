@@ -1,0 +1,380 @@
+/// L'API de bout en bout, sans réseau : la base est un SQLite en mémoire, le reste des doublures.
+namespace antenne
+
+const ORIGINE: str = "https://tele.essai"
+const JETON: str = "jetondessai-0123456789"
+priv const T0_S: i64 = 1_800_000_000
+
+fn lieux_d_essai() -> Lieux {
+    let dossiers: Vec<Dossier> = [Dossier { chez_lui: "/media/films", chez_nous: "Films" }, Dossier { chez_lui: "/media/series", chez_nous: "Series" }]
+    Lieux { cache: "/c", nas: "/n", dossiers }
+}
+
+fn source_d_essai(item: str, duree_ms: i64) -> video.Source {
+    video.Source {
+        item: item.clone(), chemin: "/n/Films/$item.mkv", conteneur: "matroska", duree_ms,
+        pistes: [
+            video.Piste { index: 0, genre: "video", codec: "h264" },
+            video.Piste { index: 1, genre: "audio", codec: "aac", langue: .Some("eng") },
+            video.Piste { index: 2, genre: "audio", codec: "aac", langue: .Some("fre") },
+            video.Piste { index: 3, genre: "sous_titre", codec: "subrip", langue: .Some("fre"), texte: true },
+            video.Piste { index: 4, genre: "sous_titre", codec: "hdmv_pgs_subtitle", langue: .Some("eng") },
+        ],
+    }
+}
+
+/// En anglais, avec des sous-titres français qui ne sont que des images.
+priv fn sans_version_francaise(item: str) -> video.Source {
+    let s = source_d_essai(item, 5_400_000)
+    s.pistes[2].langue = .Some("eng")
+    s.pistes[3].langue = .Some("eng")
+    s.pistes[4].langue = .Some("fre")
+    s
+}
+
+/// Alice est l'administratrice ; `100.64.0.9` fait tomber tailscaled.
+priv layer TailnetFactice: Tailnet {
+    fn qui(adresse: str) -> Personne fails { SansIdentite } {
+        match adresse {
+            "100.64.0.1" => Personne { id: "1", login: "alice@exemple.test", nom: "Alice Martin" },
+            "100.64.0.2" => Personne { id: "2", login: "bob@exemple.test", nom: "Bob" },
+            "100.64.0.9" => fail SansIdentite.Panne { detail: "muet" },
+            _ => fail .Inconnue,
+        }
+    }
+}
+
+/// Une régie qui n'a qu'un jeton, à Alice. Les 720 sont « complets », les 480 « illisibles », et rien ne s'incruste
+/// en 1080.
+priv layer RegieFactice: video.Regie {
+    fn ouvrir(d: video.Demande) -> video.Ouverte fails { video.Refus } {
+        if d.qualite == "720" || (d.qualite == "1080" && d.incruste is .Some(_)) { fail .Complet }
+        if d.qualite == "480" { fail video.Refus.Illisible { detail: "essai" } }
+        video.Ouverte { jeton: JETON, mode: "copie", position_ms: d.position_ms, duree_ms: d.source.duree_ms }
+    }
+    fn liste(jeton: str, personne: str) -> str fails { video.Refus } {
+        if jeton != JETON || personne != "1" { fail .Perdue }
+        "#EXTM3U\n"
+    }
+    fn fichier(jeton: str, personne: str, nom: str) -> str fails { video.Refus } {
+        if jeton != JETON || personne != "1" { fail .Perdue }
+        "p1/$nom"
+    }
+    fn vie(jeton: str, personne: str, _position_ms: i64, _en_pause: bool) fails { video.Refus } {
+        if jeton != JETON || personne != "1" { fail .Perdue }
+    }
+    fn fin(_jeton: str, _personne: str) {}
+    fn spectateurs() -> Map<str, u64> { Map.new() }
+    fn partie_en_cours(_oui: bool) {}
+    fn menage() {}
+    fn arreter() {}
+}
+
+/// Un NAS dont tous les fichiers se lisent, sauf ceux dont le nom contient « casse ».
+layer AtelierFactice(monte: bool): Atelier {
+    fn examiner(item: str, chemin: str) -> video.Source fails { video.Refus } {
+        if chemin.contains("casse") { fail video.Refus.Illisible { detail: "en-tête abîmé" } }
+        if item.contains("etranger") { sans_version_francaise(item) } else { source_d_essai(item, 5_400_000) }
+    }
+    fn controler(source: video.Source, _dossier: str) -> video.Controle fails { video.Interrompu } {
+        if source.item.contains("coupe") { fail video.Interrompu { detail: "NAS muet" } }
+        let mesuree = source.clone()
+        mesuree.pistes[1].fin_ms = 5_000_000
+        video.Controle { lisible: true, detail: "", sous_titres: [3], source: mesuree }
+    }
+    fn image_fixe(_source: video.Source, _position_ms: i64, _dossier: str, nom: str) -> video.Prise fails { video.Refus } {
+        video.Prise { fichier: "$nom.webp", rouge: 1u8, vert: 2u8, bleu: 3u8 }
+    }
+    fn convertir(_depuis: str, _vers: str, _largeur: u64) -> bool { false }
+    fn monte(_l: Lieux) -> bool { monte }
+}
+
+/// Le site, sans ouvriers : chaque requête est traitée sur place.
+priv layer SiteDEssai: http.Exchange needs {
+    Etat, Carnet, Atelier, Tailnet, video.Regie, http.SseHub, sql.Db, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock,
+} {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { declarer(mut b, http.BodyPlan.Buffer {})? }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let poste = Poste { origine: ORIGINE, admin: "alice@exemple.test", release: "essai", depart_ms: 0, lieux: lieux_d_essai() }
+        repondre(poste, meta.route_id, req, depot.maintenant_ms())
+    }
+}
+
+fn film(id: str) -> depot.Fiche {
+    depot.Fiche {
+        id: id.clone(), titre: id.clone(), nom: "Film $id", nom_titre: .None, resume: .None, annee: .Some(2001), saison: .None, episode: .None,
+        duree_ms: 5_400_000, chemin: "/media/films/$id.mkv", images: "{}", refus: .None,
+    }
+}
+
+priv fn titre_de(id: str) -> depot.FicheTitre {
+    depot.FicheTitre { id: id.clone(), nom: "Film $id", nom_original: .None, resume: .None, annee: .Some(2001), genres: "[\"Drama\"]", tmdb: .Some("1") }
+}
+
+/// Une chaîne de films qui tourne depuis l'instant `T0_S`.
+fn allumer(ids: [str]) needs {
+    Etat, Carnet, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Random, std.sys.Stdio,
+} fails { sql.Error, depot.Refusee, std.os.Errno, std.sys.IoError } {
+    std.sys.Clock.Test.advance(std.time.Duration { ns: T0_S * 1_000_000_000 })
+    std.sys.Fs.make_dir_all("/c/prep")?
+    std.sys.Fs.make_dir_all("/n/Films")?
+    let _ = depot.migrer()?
+    for d in definitions() { let _ = depot.graine(d.id)? }
+    let titres = [titre_de(i) for i in ids]
+    let fiches = [film(i) for i in ids]
+    depot.enregistrer("films", titres, fiches)?
+    let _ = tour_grille(depot.secret("noms")?, lieux_d_essai())
+}
+
+/// Ce qu'écrit un contrôle réussi, pour le fichier tel que la base le connaît.
+fn juger_bon(id: str, sous_titres: str) needs { sql.Db } fails { sql.Error, Faux } {
+    let pistes = sql"SELECT source FROM fiches WHERE id = $id".scalar<str>()?
+    if !depot.noter_bon(id, pistes, depot.Bilan { source: pistes.clone(), detail: "", sous_titres: sous_titres.clone() })? {
+        fail Faux { detail: "verdict perdu" }
+    }
+}
+
+/// Écarte un fichier, tel que la base le connaît.
+fn ecarter(id: str, detail: str) needs { sql.Db, std.sys.Clock } fails { sql.Error, Faux } {
+    let pistes = sql"SELECT source FROM fiches WHERE id = $id".scalar<Option<str>>()?
+    if !depot.refuser(id, pistes, detail, depot.maintenant_ms())? { fail Faux { detail: "refus perdu" } }
+}
+
+fn avancer_l_horloge(s: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.Test.advance(std.time.Duration { ns: s * 1_000_000_000 }) }
+
+priv fn de(qui: str, move r: http.TestReq) -> http.TestReq { r.header("X-Forwarded-For", qui) }
+priv fn alice(move r: http.TestReq) -> http.TestReq { de("9.9.9.9, 100.64.0.1", move r).header("Origin", ORIGINE) }
+
+priv fn code_de(r: http.TestRes) -> str {
+    let p: Option<Probleme> = try r.json<Probleme>()
+    if p is .Some(x) { "${r.status} ${x.code}" } else { "${r.status}" }
+}
+
+test "site : identité, origine et formes d'erreur" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        Carnet.EnMemoire, TailnetFactice, RegieFactice, AtelierFactice(true),
+    } {
+        provide { Etat.EnMemoire(0) } {
+            provide { SiteDEssai } {
+                let s = http.TestServer.new()?
+                assert code_de(s.call(alice(http.TestReq.get("/api/antenne")))) == "503 interne"
+                assert s.get("/api/health").status == 503
+                allumer(["a", "b", "c"])?
+                // Quatre chaînes n'ont rien à diffuser : ce n'est pas une télé en bonne santé.
+                Carnet.noter_base(depot.maintenant_ms())
+                assert s.get("/api/health").json<Sante>()? == Sante { ok: false, base: true, grille: false }
+                // Une base figée ne dit rien du tout : son silence suffit.
+                avancer_l_horloge(9)
+                assert !s.get("/api/health").json<Sante>()?.base
+
+                assert code_de(s.get("/api/antenne")) == "403 interdit"
+                assert code_de(s.call(de("8.8.8.8", http.TestReq.get("/api/antenne")))) == "403 interdit"
+                assert code_de(s.call(de("100.64.0.1, 8.8.8.8", http.TestReq.get("/api/moi")))) == "403 interdit"
+                assert code_de(s.call(de("100.64.0.9", http.TestReq.get("/api/moi")))) == "503 interne"
+                let a = s.call(alice(http.TestReq.get("/api/antenne")))
+                assert a.status == 200 && a.header("Cache-Control") == .Some("no-store")
+                assert a.json<Antenne>()?.chaines[3].passages.len() == 12
+
+                let moi = s.call(alice(http.TestReq.get("/api/moi"))).json<Moi>()?
+                assert moi.id == "1" && moi.prenom == "Alice" && moi.admin && moi.reglages == Reglages.defaut()
+                assert !s.call(de("100.64.0.2", http.TestReq.get("/api/moi"))).json<Moi>()?.admin
+
+                // L'état : la boucle locale et l'administratrice, personne d'autre.
+                assert s.get("/api/status").json<Statut>()?.verdict == "panne"
+                assert s.call(alice(http.TestReq.get("/api/status"))).status == 200
+                assert code_de(s.call(de("100.64.0.2", http.TestReq.get("/api/status")))) == "403 interdit"
+
+                let r = Reglages { langue: "vo", sous_titres: "toujours", voyage: false }
+                assert code_de(s.call(de("100.64.0.1", http.TestReq.put("/api/moi/reglages")).json(r))) == "403 interdit"
+                assert code_de(s.call(de("100.64.0.1", http.TestReq.put("/api/moi/reglages")).header("Origin", "https://autre.essai").json(r))) == "403 interdit"
+                assert s.call(alice(http.TestReq.put("/api/moi/reglages")).json(r)).json<Reglages>()? == r
+                assert s.call(alice(http.TestReq.get("/api/moi"))).json<Moi>()?.reglages == r
+                for mauvais in ["", "{", "[]", "null", "{\"langue\":\"vf\"}", "{\"langue\":\"xx\",\"sous_titres\":\"auto\",\"voyage\":true}"] {
+                    assert code_de(s.call(alice(http.TestReq.put("/api/moi/reglages")).body_json(mauvais))) == "400 invalide"
+                }
+            }
+        }
+    }
+}
+
+test "site : programmes passés et à venir" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        Carnet.EnMemoire, TailnetFactice, RegieFactice, AtelierFactice(true),
+    } {
+        provide { Etat.EnMemoire(0) } {
+            provide { SiteDEssai } {
+                let s = http.TestServer.new()?
+                allumer(["a", "b", "c"])?
+                avancer_l_horloge(3 * 5_400)
+                let _ = Etat.avancer(depot.maintenant_ms())
+                let depuis_0 = s.call(alice(http.TestReq.get("/api/chaines/films/programmes?depuis=0&nombre=5"))).json<Programmes>()?
+                assert [p.seq for p in depuis_0.passages] == [0, 1, 2, 3, 4]
+                assert depuis_0.passages[0].genres == ["Drame"]
+                assert s.call(alice(http.TestReq.get("/api/chaines/films/programmes"))).json<Programmes>()?.passages[0].seq == 3
+                for (question, attendu) in [
+                    ("films/programmes?depuis=-1", "400 invalide"), ("films/programmes?nombre=25", "400 invalide"),
+                    ("films/programmes?nombre=0", "400 invalide"), ("films/programmes?depuis=99999999999999999999", "400 invalide"),
+                    ("films/programmes?depuis=x", "400 invalide"), ("zz/programmes", "404 inconnu"),
+                ] { assert code_de(s.call(alice(http.TestReq.get("/api/chaines/$question")))) == attendu }
+                assert s.call(alice(http.TestReq.get("/api/chaines/films/programmes?depuis=9223372036854775807"))).json<Programmes>()?.passages.is_empty()
+            }
+        }
+    }
+}
+
+priv fn ouvrir(s: http.TestServer, corps: str) -> http.TestRes needs { http.Exchange } {
+    s.call(alice(http.TestReq.post("/api/seances")).body_json(corps))
+}
+
+test "séance : direct, reprise, choix des pistes et refus" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        Carnet.EnMemoire, TailnetFactice, RegieFactice, AtelierFactice(true),
+    } {
+        provide { Etat.EnMemoire(0) } {
+            provide { SiteDEssai } {
+                let s = http.TestServer.new()?
+                allumer(["a", "b", "c"])?
+                avancer_l_horloge(5_400 + 60)
+                let _ = Etat.avancer(depot.maintenant_ms())
+
+                let v = ouvrir(s, "{\"chaine\":\"films\"}")
+                assert v.status == 201
+                let x = v.json<Seance>()?
+                assert x.passage.seq == 1 && x.position_ms == 60_000 && x.liste == "/api/flux/$JETON/liste.m3u8"
+                assert x.audio == .Some(2) && x.sous_titre_defaut is .None
+                assert [p.nom.clone() for p in x.audios] == ["Anglais", "Français"]
+                // Pas encore contrôlé : l'adresse est donnée, elle rendra 404 jusqu'à l'extraction.
+                assert x.sous_titres[0].url == .Some("/flux/$JETON/st-3.vtt")
+                assert x.sous_titres[1].genre == "image" && x.sous_titres[1].url is .None
+                // Rien du fichier ne sort.
+                assert !v.body_text()?.contains("/n/") && !v.body_text()?.contains(".mkv")
+
+                // Le direct est une limite, le début aussi.
+                assert ouvrir(s, "{\"chaine\":\"films\",\"position_ms\":999999999}").json<Seance>()?.position_ms == 60_000
+                assert ouvrir(s, "{\"chaine\":\"films\",\"position_ms\":-5}").json<Seance>()?.position_ms == 0
+                assert ouvrir(s, "{\"chaine\":\"films\",\"seq\":0,\"position_ms\":5399999}").json<Seance>()?.position_ms == 5_399_000
+                assert ouvrir(s, "{\"chaine\":\"films\",\"audio\":1,\"incruste\":4}").json<Seance>()?.audio == .Some(1)
+
+                for (corps, attendu) in [
+                    ("{\"chaine\":\"films\",\"seq\":0}", "400 invalide"), ("{\"chaine\":\"films\",\"seq\":2}", "409 pas_encore"),
+                    ("{\"chaine\":\"films\",\"seq\":-1}", "404 inconnu"), ("{\"chaine\":\"films\",\"seq\":5000}", "404 inconnu"),
+                    ("{\"chaine\":\"zz\"}", "404 inconnu"), ("{\"chaine\":\"series\"}", "404 inconnu"),
+                    ("{\"chaine\":\"films\",\"qualite\":\"4k\"}", "400 invalide"), ("{\"chaine\":\"films\",\"audio\":3}", "400 invalide"),
+                    ("{\"chaine\":\"films\",\"incruste\":3}", "400 invalide"), ("{\"chaine\":\"films\",\"incruste\":1}", "400 invalide"),
+                    ("{\"chaine\":\"films\",\"qualite\":\"720\"}", "503 complet"), ("{\"chaine\":\"films\",\"qualite\":\"480\"}", "502 illisible"),
+                    ("{\"chaine\":\"films\",\"position_ms\":9223372036854775808}", "400 invalide"), ("{\"chaine\":", "400 invalide"),
+                ] { assert code_de(ouvrir(s, corps)) == attendu }
+                assert ouvrir(s, "{\"chaine\":\"films\",\"qualite\":\"720\"}").header("Retry-After") == .Some("15")
+                assert [c.key.clone() for c in Carnet.constats(depot.maintenant_ms())].contains("conversions_saturees")
+
+                // Le suivant s'ouvre trente secondes avant son début, et au début.
+                avancer_l_horloge(5_400 - 60 - 40)
+                assert code_de(ouvrir(s, "{\"chaine\":\"films\",\"seq\":2}")) == "409 pas_encore"
+                avancer_l_horloge(10)
+                let tot = ouvrir(s, "{\"chaine\":\"films\",\"seq\":2}").json<Seance>()?
+                assert tot.passage.seq == 2 && tot.position_ms == 0
+
+                // Huit jours plus tard, il est trop vieux.
+                avancer_l_horloge(8 * 86_400)
+                assert code_de(ouvrir(s, "{\"chaine\":\"films\",\"seq\":0,\"position_ms\":0}")) == "404 inconnu"
+            }
+        }
+    }
+}
+
+test "séance : une traduction en images s'incruste d'office, sauf si l'on choisit ou si la place manque" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        Carnet.EnMemoire, TailnetFactice, RegieFactice, AtelierFactice(true),
+    } {
+        provide { Etat.EnMemoire(0) } {
+            provide { SiteDEssai } {
+                let s = http.TestServer.new()?
+                allumer(["etranger"])?
+                let d_office = ouvrir(s, "{\"chaine\":\"films\"}").json<Seance>()?
+                assert d_office.audio == .Some(1) && d_office.sous_titre_defaut == .Some(4) && d_office.incruste == .Some(4)
+                // « Aucun », dans le panneau : la piste audio est alors toujours dite.
+                assert ouvrir(s, "{\"chaine\":\"films\",\"audio\":1}").json<Seance>()?.incruste is .None
+                let sans_place = ouvrir(s, "{\"chaine\":\"films\",\"qualite\":\"1080\"}")
+                assert sans_place.status == 201 && sans_place.json<Seance>()?.incruste is .None
+                assert code_de(ouvrir(s, "{\"chaine\":\"films\",\"qualite\":\"1080\",\"incruste\":4}")) == "503 complet"
+            }
+        }
+    }
+}
+
+priv fn interne(qui: str, adresse: str) -> http.TestReq { de(qui, http.TestReq.get("/interne/flux")).header("X-Forwarded-Uri", adresse) }
+
+test "flux : Caddy n'envoie que les fichiers de la séance, à sa personne" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        Carnet.EnMemoire, TailnetFactice, RegieFactice, AtelierFactice(true),
+    } {
+        provide { Etat.EnMemoire(0) } {
+            provide { SiteDEssai } {
+                let s = http.TestServer.new()?
+                allumer(["a"])?
+                assert ouvrir(s, "{\"chaine\":\"films\"}").status == 201
+                let .Some(p) = Etat.programme("films", .None, depot.maintenant_ms()) else { fail Faux { detail: "rien à l'antenne" } }
+                std.sys.Fs.make_dir_all("/c/prep/${p.prep}")?
+                std.sys.Fs.write("/c/prep/${p.prep}/st-3.vtt", b"WEBVTT".to_vec())?
+
+                let bon = s.call(interne("100.64.0.1", "/flux/$JETON/12.mp4?x=1"))
+                assert bon.status == 204 && bon.header("X-Flux-Fichier") == .Some("/flux/p1/12.mp4")
+                assert s.call(interne("100.64.0.1", "/flux/$JETON/i.mp4")).header("X-Flux-Fichier") == .Some("/flux/p1/i.mp4")
+                let sous_titre = "/prep/${p.prep}/st-3.vtt"
+                assert (s.call(interne("100.64.0.1", "/flux/$JETON/st-3.vtt")).header("X-Flux-Fichier") ?? "") == sous_titre
+
+                // Le contrôle a parlé : une piste sans aucune réplique n'aura jamais de fichier, et n'a plus d'adresse.
+                for (extraits, adresse) in [("[3]", Option.Some("/flux/$JETON/st-3.vtt")), ("[]", .None)] {
+                    juger_bon("a", extraits)?
+                    rafraichir("films", depot.secret("noms")?, lieux_d_essai())?
+                    assert ouvrir(s, "{\"chaine\":\"films\"}").json<Seance>()?.sous_titres[0].url == adresse
+                }
+
+                for mauvais in [
+                    "", "/", "/flux", "/flux/$JETON", "/flux/$JETON/", "/flux/$JETON/../../etc/passwd", "/flux/$JETON/..%2f1.mp4",
+                    "/flux/$JETON/123456.mp4", "/flux/$JETON/1.mkv", "/flux/$JETON/.mp4", "/flux/$JETON/1.mp4/x", "/flux/court/1.mp4",
+                    "/flux/$JETON/st-.vtt", "/flux/$JETON/st-9.vtt", "/flux/$JETON/st--1.vtt", "/flux/$JETON/é.mp4", "/prep/$JETON/1.mp4",
+                    "//flux/$JETON/1.mp4", "/flux/aaaaaaaaaaaaaaaaaaaa/1.mp4", "/flux/aaaaaaaaaaaaaaaaaaaa/st-3.vtt",
+                ] {
+                    let r = s.call(interne("100.64.0.1", mauvais))
+                    assert code_de(r) == "404 inconnu" && r.header("X-Flux-Fichier") is .None
+                }
+                assert code_de(s.call(interne("100.64.0.2", "/flux/$JETON/12.mp4"))) == "404 inconnu"
+                assert code_de(s.call(interne("100.64.0.2", "/flux/$JETON/st-3.vtt"))) == "404 inconnu"
+                assert code_de(s.call(interne("8.8.8.8", "/flux/$JETON/12.mp4"))) == "403 interdit"
+
+                let liste = s.call(alice(http.TestReq.get("/api/flux/$JETON/liste.m3u8")))
+                assert liste.status == 200 && liste.content_type() == .Some("application/vnd.apple.mpegurl")
+                assert s.call(alice(http.TestReq.post("/api/seances/$JETON/vie")).body_json("{\"position_ms\":5,\"en_pause\":false}")).status == 204
+                assert code_de(s.call(alice(http.TestReq.post("/api/seances/$JETON/vie")).body_json("{\"position_ms\":-5,\"en_pause\":false}"))) == "400 invalide"
+                assert code_de(s.call(alice(http.TestReq.post("/api/seances/$JETON/vie")).body_json("{\"position_ms\":9223372036854775807,\"en_pause\":false}"))) == "400 invalide"
+                assert code_de(s.call(alice(http.TestReq.post("/api/seances/perdue-0123456789/vie")).body_json("{\"position_ms\":5,\"en_pause\":false}"))) == "404 inconnu"
+                assert s.call(alice(http.TestReq.post("/api/seances/$JETON/fin")).body_text("n'importe quoi")).status == 204
+                assert code_de(s.call(interne("100.64.0.1", "/flux/$JETON/st-3.vtt"))) == "404 inconnu"
+            }
+        }
+    }
+}
+
+test "tailscale : la dernière adresse compte, une machine étiquetée n'est personne" {
+    assert adresse_du_pair(.Some("1.2.3.4, 100.64.0.1"))? == "100.64.0.1"
+    assert adresse_du_pair(.Some("fd7a:115c:a1e0::1"))? == "fd7a:115c:a1e0::1"
+    for mauvais in ["", ",", "1.2.3.4,", "1&x=2", "::1\r\nHost: x", "0123456789012345678901234567890123456789012345.1"] {
+        assert (try adresse_du_pair(.Some(mauvais.clone()))) == .Err(SansIdentite.Adresse)
+    }
+    assert requete_whois("100.64.0.1").starts_with("GET /localapi/v0/whois?addr=100.64.0.1%3A0 HTTP/1.1\r\n")
+    assert requete_whois("fd7a::1").contains("addr=%5Bfd7a%3A%3A1%5D%3A0 HTTP/1.1\r\n")
+    let profil = "\"UserProfile\":{\"ID\":12,\"LoginName\":\"Alice@Exemple.test\",\"DisplayName\":\"Alice Martin\",\"ProfilePicURL\":\"x\"}"
+    let p = lire_whois(200u16, "{\"Node\":{\"ID\":1},$profil}")?
+    assert p == Personne { id: "12", login: "alice@exemple.test", nom: "Alice Martin" }
+    assert (try lire_whois(200u16, "{\"Node\":{\"Tags\":[\"tag:serveur\"]},$profil}")) == .Err(SansIdentite.Inconnue)
+    assert (try lire_whois(200u16, "{\"UserProfile\":{\"ID\":3,\"LoginName\":\"tagged-devices\"}}")) == .Err(SansIdentite.Inconnue)
+    assert (try lire_whois(404u16, "peer not found\n")) == .Err(SansIdentite.Inconnue)
+    assert (try lire_whois(200u16, "{}")) == .Err(SansIdentite.Inconnue)
+    assert (try lire_whois(200u16, "{")) is .Err(SansIdentite.Panne { .. })
+}

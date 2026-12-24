@@ -1,0 +1,73 @@
+/// Les images des programmes, copiées une fois pour toutes dans `images/`.
+///
+/// La plupart des images de films sont des fichiers posés à côté du film. On les lit nous-mêmes, sur
+/// notre montage : les demander à Jellyfin les lui ferait ouvrir sur le sien, où un NAS qui se tait le
+/// bloquerait. Il ne rend que celles qu'il garde dans ses propres dossiers.
+namespace antenne
+
+/// Un nom stable et impossible à deviner pour qui ne connaît pas le secret de l'installation.
+pub fn nom_cache(sel: str, clair: str) -> str {
+    let empreinte = std.crypto.hmac_sha256(sel, clair)
+    std.enc.hex_str(empreinte[0..16])
+}
+
+/// Une image à avoir : son nom chez nous, et où la prendre.
+@derive(Eq, Show)
+pub struct Attendue { pub fichier: str, pub genre: str, pub vue: Vue, pub largeur: u64, pub voisins: Vec<str> }
+
+priv fn attendue(sel: str, genre: str, vue: Option<Vue>, largeur: u64, v: Vues, noms: [str]) -> Option<Attendue> {
+    let .Some(x) = vue else { return .None }
+    let voisins: Vec<str> = []
+    if !v.base.is_empty() { for n in noms { voisins.push("${v.base}-$n") } }
+    if !v.dossier.is_empty() { for n in noms { voisins.push("${v.dossier}/$n") } }
+    .Some(Attendue {
+        fichier: "${nom_cache(sel, "$genre:${x.item}:${x.etiquette}")}.webp",
+        genre: genre.clone(), vue: x.clone(), largeur, voisins,
+    })
+}
+
+/// Le fond, l'affiche et le logo d'un programme. `.None` : il n'y en a pas.
+pub struct Trio { pub fond: Option<Attendue>, pub affiche: Option<Attendue>, pub logo: Option<Attendue> }
+
+pub fn attendues(sel: str, v: Vues) -> Trio {
+    Trio {
+        fond: attendue(sel, "Backdrop", v.fond, 1_920, v, ["fanart.jpg", "backdrop.jpg", "backdrop1.jpg", "fanart.png", "backdrop.png"]),
+        affiche: attendue(sel, "Primary", v.affiche, 600, v, ["poster.jpg", "folder.jpg", "cover.jpg", "poster.png", "folder.png"]),
+        // Un `logo.svg` ne se convertira pas ; il est cité pour ne pas aller le demander à Jellyfin.
+        logo: attendue(sel, "Logo", v.logo, 800, v, ["logo.png", "clearlogo.png", "logo.svg"]),
+    }
+}
+
+priv fn presente(cache: str, a: Option<Attendue>) -> Option<str> needs { std.sys.Fs } {
+    let .Some(x) = a else { return .None }
+    if std.sys.Fs.exists("$cache/images/${x.fichier}") ?? false { .Some("/images/${x.fichier}") } else { .None }
+}
+
+/// Les chemins publics des images déjà là.
+pub fn images_presentes(cache: str, sel: str, v: Vues) -> Images needs { std.sys.Fs } {
+    let t = attendues(sel, v)
+    Images { fond: presente(cache, t.fond), affiche: presente(cache, t.affiche), logo: presente(cache, t.logo) }
+}
+
+/// Copie une image chez nous, réduite et en webp. Une fois écrite, elle ne change plus.
+pub fn copier_image(acces: Acces, a: Attendue, l: Lieux) needs { Atelier, http.Client, std.sys.Fs } fails { Panne } {
+    let vers = "${l.cache}/images/${a.fichier}"
+    // Écrite à côté puis renommée : Caddy ne peut pas en servir une moitié.
+    let provisoire = "$vers.part"
+    let voisin: Option<str> = .None
+    for v in a.voisins {
+        let .Some(chemin) = chemin_du_nas(v, l) else { continue }
+        if std.sys.Fs.exists(chemin) ?? false {
+            voisin = .Some(chemin)
+            break
+        }
+    }
+    if voisin is .Some(chemin) {
+        if !Atelier.convertir(chemin, provisoire, a.largeur) { fail Panne.Illisible { detail: "image abîmée sur le NAS" } }
+    } else {
+        // D'abord la lire : un refus de Jellyfin n'est pas une panne du disque.
+        let octets = acces.image(a.genre, a.vue, a.largeur)?
+        std.sys.Fs.write(provisoire, octets) catch { _ => fail Panne.Illisible { detail: "écriture impossible" } }
+    }
+    std.sys.Fs.rename(provisoire, vers) catch { _ => fail Panne.Illisible { detail: "écriture impossible" } }
+}

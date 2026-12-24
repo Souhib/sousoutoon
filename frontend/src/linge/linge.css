@@ -1,0 +1,161 @@
+.linge {
+  position: absolute;
+  inset: 0;
+}
+.linge-defile {
+  position: absolute;
+  inset: 0;
+  overflow: auto hidden;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  touch-action: pan-x;
+}
+.linge-defile::-webkit-scrollbar {
+  display: none;
+}
+.linge-corde {
+  position: relative;
+  height: 100%;
+}
+.linge ol {
+  list-style: none;
+  padding: 0;
+}
+.linge-brin {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  fill: none;
+  stroke-width: 5;
+  pointer-events: none;
+}
+.linge-brin .ombre {
+  stroke: #0006;
+  transform: translate(3px, 7px);
+}
+.linge-brin .ame {
+  stroke: #e9dabb;
+}
+.drap {
+  position: absolute;
+  display: block;
+  transform-origin: 50% 0;
+}
+.drap:focus {
+  outline: none;
+}
+/* La largeur du texte peut dépasser une serviette, jamais atteindre sa voisine. */
+.drap-dit {
+  position: absolute;
+  top: calc(100% + 0.5em);
+  left: 50%;
+  width: max-content;
+  /* L'heure seule est parfois plus large que l'image : elle garde toujours sa place entière. */
+  min-width: min-content;
+  max-width: calc(max(100%, var(--large, 0px)) + 1em);
+  padding: 0.2em 0.5em 0.1em;
+  translate: -50% 0;
+  rotate: var(--droit);
+  text-align: center;
+  font-size: max(16px, 1.05em);
+  font-weight: 600;
+  line-height: 1.16;
+  border-radius: 3px;
+  text-shadow: 0 1px 4px #000a;
+  transition:
+    background-color 0.14s,
+    color 0.14s;
+}
+.drap-dit b {
+  display: block;
+  font:
+    400 1.4em/1 Lalezar,
+    sans-serif;
+  margin-bottom: 0.04em;
+  white-space: nowrap;
+}
+.drap-dit span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  text-wrap: balance;
+}
+.serre .drap-dit span {
+  display: none;
+}
+.drap-dit .en-ce-moment {
+  color: var(--ampoule);
+}
+.drap:focus-visible .drap-dit,
+.drap.vise .drap-dit {
+  background: var(--chaux);
+  color: var(--encre);
+  text-shadow: none;
+}
+.drap.vise .en-ce-moment,
+.drap:focus-visible .en-ce-moment {
+  color: var(--encre);
+}
+.drap:focus-visible .tissu-toile,
+.drap.vise .tissu-toile {
+  translate: 0 5px;
+}
+@media (hover: hover) {
+  .drap:hover .tissu-toile {
+    translate: 0 5px;
+  }
+}
+.drap .ampoule {
+  position: absolute;
+  right: -1.5em;
+  top: -0.4em;
+  width: 3em;
+  height: 4.4em;
+  overflow: visible;
+}
+.drap.entre {
+  animation: drap-entre 1.05s cubic-bezier(0.25, 0.8, 0.3, 1) backwards;
+  animation-delay: calc(0.12s + var(--rang) * 0.055s);
+}
+@keyframes drap-entre {
+  from {
+    transform: translateX(110vw) rotate(-7deg);
+  }
+  62% {
+    transform: translateX(-10px) rotate(4.5deg);
+  }
+  80% {
+    transform: rotate(-2.2deg);
+  }
+}
+/* Les poulies tiennent la corde aux deux bords ; à la souris, on tire dessus. */
+.linge-poulie {
+  position: absolute;
+  top: var(--poulie-y, 0);
+  width: 3em;
+  height: 3.7em;
+  background: url("../decor/poulie.webp") center / contain no-repeat;
+  filter: drop-shadow(0 2px 3px #0009);
+  transition: scale 0.15s;
+}
+.linge-poulie::after {
+  content: "";
+  position: absolute;
+  inset: -0.6em -0.4em -1em;
+}
+.linge-poulie.g {
+  left: 0.3em;
+}
+.linge-poulie.d {
+  right: 0.3em;
+}
+.linge-poulie:disabled {
+  cursor: default;
+}
+@media (hover: hover) {
+  .linge-poulie:not(:disabled):hover {
+    scale: 1.14;
+  }
+}

@@ -1,0 +1,276 @@
+namespace video
+
+const TOUS: [str; 4] = ["hevc8", "hevc10", "av1", "av1_10"]
+
+fn image_essai(codec: str, profondeur: i64) -> Piste { Piste { index: 0, genre: "video", codec: codec.clone(), profondeur, largeur: 1920, hauteur: 1080 } }
+
+/// Une image, un son en 1, un sous-titre en images en 2, un sous-titre texte externe.
+fn source_essai(image: Piste) -> Source {
+    Source { item: "a", chemin: "/nas/Un film.mkv", conteneur: "mkv", duree_ms: 60_000, pistes: [
+        image.clone(),
+        Piste { index: 1, genre: "audio", codec: "ac3" },
+        Piste { index: 2, genre: "sous_titre", codec: "hdmv_pgs_subtitle" },
+        Piste { index: 1000, genre: "sous_titre", codec: "subrip", externe: true, texte: true, chemin: .Some("/nas/Un film.fr.srt") },
+    ] }
+}
+
+fn plan_essai(image: Piste, copie: bool) -> Plan {
+    let cles_ms: Vec<i64> = [i * 2000 for i in 0..30i64]
+    let bornes = if copie { decouper_copie(cles_ms, 60_000) } else { decouper_repli(60_000) }
+    Plan {
+        cle: "c", source: source_essai(image), copie, logiciel: false, qualite: "1080", audio: .Some(1), incruste: .None,
+        horloge_fichier: true, cles_ms, bornes,
+    }
+}
+
+/// Ce que fait à l'image toute passe de repli dont le premier segment commence à 15 s : elle part un peu avant.
+priv const COUPE: str = "trim=start=14.750,setpts=if(eq(N\\,0)\\,14.750/TB\\,PTS),"
+
+/// La valeur qui suit l'option `nom`.
+fn apres(args: [str], nom: str) -> Option<str> {
+    for i in 0..args.len() { if args[i] == nom && i + 1 < args.len() { return .Some(args[i + 1].clone()) } }
+    .None
+}
+
+priv fn filtre_de(p: Plan) -> str fails { Refus } {
+    let a = commande_passe(p, 5, "/d")?
+    apres(a, "-vf") ?? (apres(a, "-filter_complex") ?? "")
+}
+
+test "copie : seulement ce que le navigateur sait lire, sans rien à transformer" {
+    let non: Vec<str> = []
+    assert copie_permise(source_essai(image_essai("h264", 8)), non, "auto", .None)
+    assert !copie_permise(source_essai(image_essai("h264", 10)), TOUS, "auto", .None)
+    for (codec, bits) in [("hevc", 8i64), ("hevc", 10), ("av1", 8), ("av1", 10)] {
+        assert copie_permise(source_essai(image_essai(codec, bits)), TOUS, "auto", .None)
+        assert !copie_permise(source_essai(image_essai(codec, bits)), non, "auto", .None)
+    }
+    assert !copie_permise(source_essai(image_essai("hevc", 12)), TOUS, "auto", .None)
+    assert !copie_permise(source_essai(image_essai("mpeg2video", 8)), TOUS, "auto", .None)
+    let bon = image_essai("hevc", 10)
+    assert !copie_permise(source_essai(bon), TOUS, "720", .None)
+    assert !copie_permise(source_essai(bon), TOUS, "auto", .Some(2))
+    assert !copie_permise(source_essai(Piste { sdr: false, ..bon.clone() }), TOUS, "auto", .None)
+    assert !copie_permise(source_essai(Piste { entrelace: true, ..bon.clone() }), TOUS, "auto", .None)
+    assert !copie_permise(source_essai(Piste { rotation: 90, ..bon.clone() }), TOUS, "auto", .None)
+    assert !copie_permise(source_essai(Piste { largeur: 3840, ..bon.clone() }), TOUS, "auto", .None)
+    assert !copie_permise(Source { conteneur: "mp4", ..source_essai(bon) }, TOUS, "auto", .None)
+}
+
+test "copie : on entre par l'image clé d'avant, en visant un peu après elle" {
+    assert entree([0, 2000, 4000], 0) is .None
+    assert entree([0, 2000, 4000], 1999) is .None
+    assert entree([0, 2000, 4000], 2000) == .Some((2000, 2500))
+    assert entree([0, 2000, 4000], 9000) == .Some((4000, 4500))
+    // La clé 2100 est trop près de 2200 pour être visée : on part de celle d'avant.
+    assert entree([0, 2000, 2100, 2200, 6000], 2100) is .None
+    assert entree([0, 1000, 2000, 2100, 6000], 2000) == .Some((1000, 1500))
+}
+
+test "copie : la commande, morceau par morceau" {
+    let a = commande_passe(plan_essai(image_essai("hevc", 10), true), 5, "/d")?
+    assert a[0] == "ffmpeg"
+    assert apres(a, "-i") == .Some("/nas/Un film.mkv")
+    assert apres(a, "-ss") == .Some("10.500")
+    assert apres(a, "-c:v") == .Some("copy")
+    assert apres(a, "-tag:v") == .Some("hvc1")
+    assert apres(a, "-readrate") == .Some("3")
+    // Sans `skip_sidx`, les images clés des hevc à GOP ouvert sont mal datées.
+    assert apres(a, "-hls_segment_options") == .Some("movflags=+frag_discont+skip_sidx")
+    assert a[a.len() - 1] == "/d/l.m3u8"
+    assert apres(a, "-bsf:v") is .None
+    let etire = Piste { pixel: .Some("64:45"), ..image_essai("h264", 8) }
+    assert apres(commande_passe(plan_essai(etire, true), 5, "/d")?, "-bsf:v") == .Some("h264_metadata=sample_aspect_ratio=64/45")
+    // Au début du programme, on ne cherche pas.
+    assert apres(commande_passe(plan_essai(image_essai("h264", 8), true), 0, "/d")?, "-ss") is .None
+    assert apres(commande_passe(plan_essai(image_essai("h264", 8), true), 5, "/d")?, "-tag:v") is .None
+}
+
+test "repli : la carte ne décode que ce qu'elle décode juste" {
+    for (codec, bits) in [("h264", 8i64), ("hevc", 8), ("hevc", 10), ("av1", 8), ("av1", 10)] {
+        let f = filtre_de(plan_essai(image_essai(codec, bits), false))?
+        assert f.starts_with("${COUPE}scale_vaapi=")
+        assert !f.contains("hwupload")
+    }
+    // Le mpeg2 décodé par la carte se couvre de carrés verts.
+    for (codec, bits) in [("h264", 10i64), ("mpeg2video", 8), ("vc1", 8), ("mpeg4", 8)] {
+        let p = plan_essai(image_essai(codec, bits), false)
+        assert !commande_passe(p, 5, "/d")?.contains("-hwaccel")
+        assert filtre_de(p)?.ends_with("format=nv12,hwupload")
+    }
+    let p = Plan { logiciel: true, ..plan_essai(image_essai("hevc", 10), false) }
+    assert !commande_passe(p, 5, "/d")?.contains("-hwaccel")
+}
+
+test "repli : l'entrelacé est désentrelacé, par la carte ou sans elle" {
+    // Le désentrelacement mange les premières images : c'est ce qui en sort qu'on cale au début du segment.
+    let calage = COUPE.strip_prefix("trim=start=14.750,") ?? ""
+    assert filtre_de(plan_essai(Piste { entrelace: true, ..image_essai("h264", 8) }, false))?.contains("tpad=stop=1:stop_mode=clone,deinterlace_vaapi=extra_hw_frames=20,${calage}scale_vaapi")
+    assert filtre_de(plan_essai(Piste { entrelace: true, ..image_essai("mpeg2video", 8) }, false))?.contains("yadif,${calage}scale=")
+    assert !filtre_de(plan_essai(image_essai("h264", 8), false))?.contains("deinterlace")
+}
+
+test "repli HDR : rendu en yuv420p, jamais en nv12 qui sortirait noir" {
+    let p = plan_essai(Piste { sdr: false, largeur: 3840, hauteur: 1600, ..image_essai("hevc", 10) }, false)
+    let f = filtre_de(p)?
+    assert f.contains("libplacebo=w=1920:h=800:format=yuv420p:")
+    assert f.ends_with("hwdownload,format=yuv420p,format=nv12,hwupload=derive_device=vaapi")
+    assert commande_passe(p, 5, "/d")?.contains("vulkan=vk@dr")
+    // Sans la carte, il n'y a pas de rendu HDR : `logiciel` n'y change rien.
+    assert filtre_de(Plan { logiciel: true, ..p.clone() })? == f
+}
+
+test "repli : qualités, segments numérotés, images clés toutes les trois secondes" {
+    for (q, hauteur, debit) in [("1080", "1080", "6M"), ("720", "720", "3M"), ("480", "480", "1400k")] {
+        let p = Plan { qualite: q.clone(), ..plan_essai(image_essai("h264", 8), false) }
+        let a = commande_passe(p, 5, "/d")?
+        assert filtre_de(p)?.contains("min(min($hauteur\\,ih)")
+        assert (apres(a, "-b:v") ?? "") == debit
+        assert apres(a, "-ss") == .Some("14.750")
+        assert apres(a, "-hls_segment_options") == .Some("avoid_negative_ts=disabled")
+    }
+}
+
+test "repli : les coupes tombent sur la grille du programme, d'où que parte la passe" {
+    let p = Plan { bornes: decouper_repli(20_300), ..plan_essai(image_essai("h264", 8), false) }
+    // Sept segments, jamais une coupe à 21 s : ce qui suivrait ne serait annoncé nulle part.
+    assert p.bornes == [0, 3000, 6000, 9000, 12_000, 15_000, 18_000, 20_300]
+    let toutes: Vec<str> = ["0", "3", "6", "9", "12", "15", "18"]
+    for n in 0..7u64 {
+        let a = commande_passe(p, n, "/d")?
+        // Des instants du fichier, et les mêmes pour toutes les passes : une expression compterait depuis leur départ.
+        assert apres(a, "-force_key_frames") == .Some(std.text.join(toutes.slice(n, 7), ","))
+        // Le segmenteur coupe à chacune, et l'encodeur n'en ajoute pas.
+        assert apres(a, "-hls_time") == .Some("0.001") && apres(a, "-g") == .Some("1000")
+        // L'élan prend le numéro d'avant : le premier segment garde le sien.
+        assert apres(a, "-start_number") == .Some(if n == 0 { "0" } else { "${n - 1}" })
+        assert apres(a, "-ss") == (if n == 0 { Option.None } else { Option.Some(secondes(n.to_i64() * 3000 - 250)) })
+    }
+    // Un reste trop court est rendu au dernier segment : ffmpeg ne doit pas y couper.
+    let q = Plan { bornes: decouper_repli(21_300), ..p.clone() }
+    assert q.bornes == [0, 3000, 6000, 9000, 12_000, 15_000, 18_000, 21_300]
+    assert apres(commande_passe(q, 6, "/d")?, "-force_key_frames") == .Some("18")
+    // Un programme sans fin tient encore dans un argument de Linux, 128 Kio.
+    let long = Plan { bornes: decouper_repli(299_990_000), ..p.clone() }
+    let liste = apres(commande_passe(long, 0, "/d")?, "-force_key_frames") ?? ""
+    assert liste.split(",").len() == 10_000 && liste.len() < 131_072
+}
+
+test "repli : la carte garde de quoi rendre les dernières images, que le décodeur lâche d'un coup" {
+    for entrelace in [false, true] {
+        let a = commande_passe(plan_essai(Piste { entrelace, ..image_essai("hevc", 10) }, false), 5, "/d")?
+        assert (apres(a, "-vf") ?? "").ends_with(":format=nv12:extra_hw_frames=20")
+        // Des options du décodeur : elles précèdent le fichier.
+        let texte = std.text.join(a, " ")
+        let i = texte.split(" -i ")
+        assert i[0].contains("-threads 1 -extra_hw_frames 8 -ss") && !i[1].contains("-threads")
+    }
+    assert commande_passe(plan_essai(Piste { sdr: false, ..image_essai("hevc", 10) }, false), 5, "/d")?.contains("-threads")
+    // Le processeur, lui, décode avec tous ses fils, et sa réserve grandit à la demande.
+    let l = commande_passe(plan_essai(image_essai("mpeg2video", 8), false), 5, "/d")?
+    assert !l.contains("-threads") && !(apres(l, "-vf") ?? "").contains("extra_hw_frames")
+}
+
+test "repli : l'horloge du fichier est gardée, ou ramenée à zéro si elle commence tard" {
+    let p = plan_essai(image_essai("h264", 8), false)
+    let a = commande_passe(p, 5, "/d")?
+    assert a.contains("-seek_timestamp")
+    assert !a.contains("-start_at_zero")
+    let b = commande_passe(Plan { horloge_fichier: false, ..p.clone() }, 5, "/d")?
+    assert b.contains("-start_at_zero")
+    assert !b.contains("-seek_timestamp")
+    let c = commande_passe(p, 0, "/d")?
+    assert !c.contains("-ss")
+    // La première image est datée du début du segment : les coupes tombent sur celles de la liste.
+    assert (apres(c, "-vf") ?? "").starts_with("setpts=if(eq(N\\,0)\\,0.000/TB\\,PTS),scale_vaapi=")
+}
+
+test "le son part de l'image clé, sur la grille commune à toutes les passes, et dure autant que l'image" {
+    assert son_continu(0, 60_000, 0, "aac") == "aresample=48000,aresample=async=1:min_hard_comp=0.06:first_pts=0,apad=whole_len=2880000,asetpts=0+N"
+    // 10 s font 480 000 échantillons ; la trame AAC qui les contient commence à 479 232, soit 9,984 s.
+    assert son_continu(10_000, 60_000, 0, "aac") == "aresample=48000,aresample=async=1:min_hard_comp=0.06:first_pts=479232,apad=whole_len=2400768,asetpts=479232+N"
+    // L'horloge d'un TrueHD est juste : le moindre trou en est un vrai, et se comble.
+    for codec in ["truehd", "mlp"] {
+        assert son_continu(0, 60_000, 0, codec) == "aresample=48000,aresample=async=1:min_hard_comp=0.01:first_pts=0,apad=whole_len=2880000,asetpts=0+N"
+    }
+    for ms in [1i64, 598_740, 7_199_999, 86_400_000] {
+        let n = std.num.parse_i64(son_continu(ms, ms + 5, 0, "aac").split("asetpts=")[1].split("+")[0]) ?? 0 - 1
+        assert n % 1024 == 0 && n <= ms * 48 && n > ms * 48 - 1024
+    }
+    let copie = plan_essai(image_essai("h264", 8), true)
+    let fin = borne(copie.bornes, nombre(copie.bornes))
+    assert apres(commande_passe(copie, 5, "/d")?, "-af") == .Some(son_continu(10_000, fin, 0, "ac3"))
+    assert apres(commande_passe(copie, 0, "/d")?, "-af") == .Some(son_continu(0, fin, 0, "ac3"))
+    assert apres(commande_passe(copie, 0, "/d")?, "-max_interleave_delta") == .Some("60000000")
+    let truehd = copie.clone()
+    truehd.source.pistes[1].codec = "truehd"
+    assert apres(commande_passe(truehd, 5, "/d")?, "-af") == .Some(son_continu(10_000, fin, 0, "truehd"))
+    // Entré par la clé d'avant, faute de pouvoir viser la bonne : le son part d'elle aussi.
+    copie.cles_ms = [0, 8_000, 10_000, 10_100]
+    assert apres(commande_passe(copie, 5, "/d")?, "-af") == .Some(son_continu(8_000, fin, 0, "ac3"))
+    for horloge_fichier in [true, false] {
+        let repli = Plan { horloge_fichier, ..plan_essai(image_essai("h264", 8), false) }
+        let fin = borne(repli.bornes, nombre(repli.bornes))
+        assert apres(commande_passe(repli, 5, "/d")?, "-af") == .Some(son_continu(14_750, fin, 0, "ac3"))
+        assert apres(commande_passe(repli, 0, "/d")?, "-af") == .Some(son_continu(0, fin, 0, "ac3"))
+    }
+}
+
+test "un son qui finit avant l'image est coupé juste avant sa fin ; après, un silence prend sa place" {
+    assert son_continu(0, 60_000, 40_000, "aac") == "aresample=48000,aresample=async=1:min_hard_comp=0.06:first_pts=0,atrim=end=39.800,apad=whole_len=2880000,asetpts=0+N"
+    for copie in [true, false] {
+        let p = plan_essai(image_essai("h264", 8), copie)
+        let fin = borne(p.bornes, nombre(p.bornes))
+        p.source.pistes[1].fin_ms = 30_000
+        // Le segment 5 commence avant la fin du son, dans les deux découpes ; le 18 après.
+        let avant = commande_passe(p, 5, "/d")?
+        assert (apres(avant, "-af") ?? "").contains("atrim=end=29.800,apad") && avant.contains("0:1") && !avant.contains("lavfi")
+        let apres_lui = commande_passe(p, 18, "/d")?
+        // Une conversion part un quart de seconde avant son premier segment.
+        let debut = borne(p.bornes, 18) - (if copie { 0 } else { 250 })
+        let n = debut * 48 / 1024 * 1024
+        assert apres(apres_lui, "-af") == .Some("atrim=end_sample=${fin * 48 - n},asetpts=$n+N")
+        // Le silence est la deuxième entrée : l'option qui le précède ne touche pas le fichier.
+        let i = std.text.join(apres_lui, " ")
+        assert i.contains("-i /nas/Un film.mkv -f lavfi -i anullsrc=r=48000:cl=stereo ") && i.contains("-map 1:0 -af") && !apres_lui.contains("0:1")
+        // Une seconde avant la fin, il ne reste pas de quoi faire une trame à coup sûr.
+        p.source.pistes[1].fin_ms = debut + 900
+        assert commande_passe(p, 18, "/d")?.contains("lavfi")
+        p.source.pistes[1].fin_ms = debut + 1_100
+        assert !commande_passe(p, 18, "/d")?.contains("lavfi")
+    }
+}
+
+test "un repli avance à la vitesse de lecture, sauf dans la dernière minute, faite d'un trait" {
+    let p = plan_essai(image_essai("h264", 8), false)
+    p.bornes = [0, 3_000, 6_000, 66_000]
+    assert apres(commande_passe(p, 1, "/d")?, "-readrate_initial_burst") == .Some("20")
+    assert apres(commande_passe(p, 2, "/d")?, "-readrate_initial_burst") == .Some("60")
+    assert apres(commande_passe(p, 2, "/d")?, "-readrate") == .Some("1")
+}
+
+test "incrustation : le sous-titre garde ses proportions et disparaît avec la fin de sa piste" {
+    let f = filtre_de(Plan { incruste: .Some(2), ..plan_essai(image_essai("hevc", 10), false) })?
+    assert f.starts_with("[0:0]${COUPE}scale_vaapi=")
+    assert f.contains(",hwdownload,format=nv12[v];[0:2]scale=-1:1080[s];[v][s]overlay=x=(W-w)/2:y=0:eof_action=pass:repeatlast=0,")
+    assert f.ends_with("format=nv12,hwupload[o]")
+}
+
+test "sans son, ou sans image" {
+    assert !commande_passe(Plan { audio: .None, ..plan_essai(image_essai("h264", 8), false) }, 0, "/d")?.contains("-c:a")
+    let p = plan_essai(image_essai("h264", 8), false)
+    p.source.pistes = []
+    assert (try commande_passe(p, 0, "/d")).is_err()
+}
+
+test "les images fixes : un nom qui ne sort pas du dossier, et une seule image" {
+    assert nom_sur("films-3_a")
+    for n in ["", "../x", "a/b", "a.b", "é", "a b"] { assert !nom_sur(n) }
+    let v = image_essai("mpeg2video", 8)
+    let a = commande_fixe(source_essai(v), v, 12_340, "/d/i", "/d/p")
+    assert apres(a, "-ss") == .Some("12.340")
+    assert apres(a, "-frames:v") == .Some("1")
+    assert !a.contains("-hwaccel")
+    let h = Piste { sdr: false, ..image_essai("hevc", 10) }
+    assert commande_fixe(source_essai(h), h, 0, "/d/i", "/d/p").contains("vulkan=vk@dr")
+}

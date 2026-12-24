@@ -1,0 +1,149 @@
+/// Les langues des pistes : du code que porte un fichier à l'ISO 639-1 du contrat et à un nom français.
+namespace antenne
+
+@derive(Eq, Show)
+pub struct Langue { pub iso: str, pub nom: str }
+
+/// `codes` : ISO 639-1, 639-2/B et 639-2/T, entourés d'espaces.
+priv struct Entree { codes: str, nom: str }
+
+priv const LANGUES: [Entree; 45] = [
+    Entree { codes: " fr fre fra ", nom: "Français" },
+    Entree { codes: " en eng ", nom: "Anglais" },
+    Entree { codes: " ja jpn ", nom: "Japonais" },
+    Entree { codes: " es spa ", nom: "Espagnol" },
+    Entree { codes: " de ger deu ", nom: "Allemand" },
+    Entree { codes: " it ita ", nom: "Italien" },
+    Entree { codes: " pt por pob ", nom: "Portugais" },
+    Entree { codes: " ru rus ", nom: "Russe" },
+    Entree { codes: " zh chi zho cmn yue ", nom: "Chinois" },
+    Entree { codes: " ko kor ", nom: "Coréen" },
+    Entree { codes: " ar ara ", nom: "Arabe" },
+    Entree { codes: " nl dut nld ", nom: "Néerlandais" },
+    Entree { codes: " pl pol ", nom: "Polonais" },
+    Entree { codes: " sv swe ", nom: "Suédois" },
+    Entree { codes: " no nor ", nom: "Norvégien" },
+    Entree { codes: " nb nob ", nom: "Norvégien bokmål" },
+    Entree { codes: " da dan ", nom: "Danois" },
+    Entree { codes: " fi fin ", nom: "Finnois" },
+    Entree { codes: " is ice isl ", nom: "Islandais" },
+    Entree { codes: " tr tur ", nom: "Turc" },
+    Entree { codes: " el gre ell ", nom: "Grec" },
+    Entree { codes: " he heb ", nom: "Hébreu" },
+    Entree { codes: " fa per fas ", nom: "Persan" },
+    Entree { codes: " hi hin ", nom: "Hindi" },
+    Entree { codes: " ta tam ", nom: "Tamoul" },
+    Entree { codes: " te tel ", nom: "Télougou" },
+    Entree { codes: " ml mal ", nom: "Malayalam" },
+    Entree { codes: " bn ben ", nom: "Bengali" },
+    Entree { codes: " hu hun ", nom: "Hongrois" },
+    Entree { codes: " cs cze ces ", nom: "Tchèque" },
+    Entree { codes: " sk slo slk ", nom: "Slovaque" },
+    Entree { codes: " ro rum ron ", nom: "Roumain" },
+    Entree { codes: " bg bul ", nom: "Bulgare" },
+    Entree { codes: " hr hrv ", nom: "Croate" },
+    Entree { codes: " sr srp ", nom: "Serbe" },
+    Entree { codes: " sl slv ", nom: "Slovène" },
+    Entree { codes: " uk ukr ", nom: "Ukrainien" },
+    Entree { codes: " et est ", nom: "Estonien" },
+    Entree { codes: " lv lav ", nom: "Letton" },
+    Entree { codes: " lt lit ", nom: "Lituanien" },
+    Entree { codes: " th tha ", nom: "Thaï" },
+    Entree { codes: " vi vie ", nom: "Vietnamien" },
+    Entree { codes: " id ind ", nom: "Indonésien" },
+    Entree { codes: " ms may msa ", nom: "Malais" },
+    Entree { codes: " ca cat ", nom: "Catalan" },
+]
+
+/// `.None` pour un code absent, inconnu ou `und`.
+pub fn langue_de(code: Option<str>) -> Option<Langue> {
+    let brut = std.text.lower(code ?? "").replace("_", "-").split("-")
+    let court = (brut.get_cloned(0) ?? "").trim()
+    if court.len() < 2 || court.len() > 3 { return .None }
+    for l in LANGUES {
+        // Le code à deux lettres est toujours le premier de la liste.
+        if l.codes.contains(" $court ") { return .Some(Langue { iso: l.codes[1..3].clone(), nom: l.nom.clone() }) }
+    }
+    .None
+}
+
+pub fn est_francais(code: Option<str>) -> bool {
+    if langue_de(code) is .Some(l) { l.iso == "fr" } else { false }
+}
+
+priv fn un_de(texte: str, mots: [str]) -> bool {
+    for m in mots { if texte.contains(m) { return true } }
+    false
+}
+
+/// Une piste forcée ne traduit que les passages en langue étrangère. Le fichier oublie souvent de le
+/// marquer ; le titre, lui, le dit.
+pub fn est_force(p: video.Piste) -> bool {
+    p.force || un_de(std.text.lower(p.nom), ["forc", "sign", "song", "panneau"])
+}
+
+/// Ce qu'un titre de piste apprend de plus que la langue, dans l'ordre où on le dit.
+priv fn precisions(titre: str) -> Vec<str> {
+    let t = std.text.lower(titre)
+    let p: Vec<str> = []
+    if un_de(t, ["vfq", "québ", "queb", "canad"]) { p.push("Québec") }
+    if un_de(t, ["comment"]) { p.push("commentaires") }
+    if un_de(t, ["audiodesc", "audio desc", "descripti"]) { p.push("audiodescription") }
+    if un_de(t, ["sdh", "malentend", "sourd", "hearing"]) { p.push("pour malentendants") }
+    p
+}
+
+/// Le nombre de canaux est dans le titre quand le fichier le dit (« VO 5.1 »).
+priv fn canaux(titre: str) -> Option<str> {
+    for c in ["7.1", "5.1"] { if titre.contains(c) { return .Some(c.clone()) } }
+    .None
+}
+
+/// « Français », « Anglais (5.1) », « Français forcés ». Deux pistes ne portent jamais le même nom.
+pub fn nommer(pistes: [video.Piste]) -> Vec<str> {
+    let noms: Vec<str> = []
+    for p in pistes {
+        let nom = if langue_de(p.langue) is .Some(l) { l.nom.clone() } else { "Langue inconnue" }
+        if p.genre == "sous_titre" && est_force(p) { nom.push(" forcés") }
+        let detail = precisions(p.nom)
+        if p.genre == "audio" && canaux(p.nom) is .Some(c) { detail.push(c.clone()) }
+        if !detail.is_empty() { nom.push(" (${std.text.join(detail, ", ")})") }
+        let seul = nom.clone()
+        let n: u64 = 2
+        while noms.contains(nom) {
+            nom = "$seul, $n"
+            n += 1
+        }
+        noms.push(nom)
+    }
+    noms
+}
+
+/// La piste audio à jouer si la personne n'a rien choisi. `.None` : le fichier est muet.
+pub fn audio_choisi(s: video.Source, langue: str) -> Option<i64> {
+    let premiere: Option<i64> = .None
+    for p in s.pistes {
+        if p.genre != "audio" { continue }
+        if premiere is .None { premiere = .Some(p.index) }
+        if est_francais(p.langue) == (langue == "vf") { return .Some(p.index) }
+    }
+    premiere
+}
+
+/// Le sous-titre à montrer d'office. À qualité égale, le texte passe avant l'image : une image
+/// s'incruste, donc coûte une conversion.
+pub fn sous_titre_choisi(s: video.Source, audio: Option<i64>, regle: str) -> Option<i64> {
+    if regle == "jamais" { return .None }
+    let complet: Option<i64> = .None
+    let force: Option<i64> = .None
+    for texte in [true, false] {
+        for p in s.pistes {
+            if p.genre != "sous_titre" || p.texte != texte || !est_francais(p.langue) { continue }
+            if est_force(p) { if force is .None { force = .Some(p.index) } } else { if complet is .None { complet = .Some(p.index) } }
+        }
+    }
+    let en_francais = false
+    for p in s.pistes { if p.genre == "audio" && audio == .Some(p.index) { en_francais = est_francais(p.langue) } }
+    if regle == "toujours" { return if complet is .None && en_francais { force } else { complet } }
+    if en_francais { force } else { complet }
+}

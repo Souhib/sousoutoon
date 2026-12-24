@@ -1,0 +1,65 @@
+/// Le journal des programmes en base, et l'entretien de la grille.
+namespace depot
+
+@derive(sql.Row)
+priv struct Ligne {
+    seq: u64,
+    debut_ms: i64,
+    fin_ms: i64,
+    titre: str,
+    item: str,
+    cycle: u64,
+    cycle_item: u64,
+}
+
+/// La graine d'une chaîne, tirée une seule fois du générateur du système puis gardée en base.
+///
+/// `ON CONFLICT DO NOTHING` puis relecture : si deux processus démarrent ensemble, ils lisent la
+/// même graine.
+pub fn graine(chaine: str) -> u64 needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    if sql"SELECT graine FROM chaines WHERE id = $chaine".scalar_opt<i64>()? is .Some(g) { return g.to_u64() }
+    let neuve = std.bytes.load_u64_be(std.sys.Random.bytes(8)?, 0).to_i64()
+    sql"INSERT INTO chaines(id, graine) VALUES($chaine, $neuve) ON CONFLICT(id) DO NOTHING".exec()?
+    sql"SELECT graine FROM chaines WHERE id = $chaine".scalar<i64>()?.to_u64()
+}
+
+/// Tout le journal d'une chaîne, dans l'ordre.
+pub fn lire_journal(chaine: str) -> Vec<programmation.Programme> needs { sql.Db } fails { sql.Error } {
+    let lignes = sql"SELECT seq, debut_ms, fin_ms, titre, item, cycle, cycle_item FROM programmes WHERE chaine = $chaine ORDER BY seq".query_as<Ligne>()?
+    let journal: Vec<programmation.Programme> = Vec.with_capacity(lignes.len())
+    for l in move lignes {
+        let Ligne { seq, debut_ms, fin_ms, titre, item, cycle, cycle_item } = move l
+        journal.push(programmation.Programme { seq, debut_ms, fin_ms, titre, item, cycle, cycle_item })
+    }
+    journal
+}
+
+/// Écrit un plan en une seule transaction : tout ou rien. Si un autre processus a écrit entre-temps,
+/// la clé primaire refuse et rien n'est changé ; le prochain passage relira.
+pub fn ecrire_plan(chaine: str, p: programmation.Plan) needs { sql.Db } fails { sql.Error } {
+    if p.est_vide() { return }
+    sql.tx_write { mut tx =>
+        if p.effacer_depuis is .Some(seq) {
+            tx.exec(sql"DELETE FROM programmes WHERE chaine = $chaine AND seq >= $seq")?
+        }
+        if p.couper_a is .Some(fin) {
+            tx.exec(sql"UPDATE programmes SET fin_ms = $fin WHERE chaine = $chaine AND seq = (SELECT max(seq) FROM programmes WHERE chaine = $chaine)")?
+        }
+        for a in p.ajouts {
+            tx.exec(sql"INSERT INTO programmes(chaine, seq, debut_ms, fin_ms, titre, item, cycle, cycle_item) VALUES($chaine, ${a.seq}, ${a.debut_ms}, ${a.fin_ms}, ${a.titre}, ${a.item}, ${a.cycle}, ${a.cycle_item})")?
+        }
+    }?
+}
+
+/// L'heure de la machine, en millisecondes UTC. Seul endroit qui lit l'horloge.
+pub fn maintenant_ms() -> i64 needs { std.sys.Clock } { std.i64.div_floor(std.sys.Clock.wall().ns, 1_000_000) }
+
+/// Un passage d'entretien, à appeler toutes les minutes : relit, prévoit, écrit.
+pub fn entretenir(
+    chaine: str, c: programmation.Catalogue, pol: programmation.Politique,
+) -> programmation.Plan needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno, programmation.Refus } {
+    let g = graine(chaine)?
+    let plan = programmation.planifier(lire_journal(chaine)?, c, g, pol, maintenant_ms())?
+    ecrire_plan(chaine, plan)?
+    plan
+}

@@ -1,0 +1,139 @@
+/// Les réglages, lus une seule fois au démarrage. Une valeur fausse arrête tout de suite, avec un
+/// message qui nomme la variable : mieux vaut un service qui refuse de partir qu'une télé bancale.
+namespace antenne
+
+/// Pas de `Show` : deux secrets sont dedans, ils ne doivent jamais finir dans un journal.
+pub struct Config {
+    pub port: u16,
+    /// L'adresse publique du site, exigée dans `Origin` pour toute écriture.
+    pub origine: str,
+    /// L'adresse de connexion du propriétaire, en minuscules. Vide : personne n'est administrateur.
+    pub admin: str,
+    pub jellyfin: str,
+    pub cle: str,
+    /// La bibliothèque de Jellyfin où chaque chaîne puise, par identifiant de chaîne.
+    pub bibliotheques: Map<str, str>,
+    pub tailscaled: str,
+    pub bd: str,
+    pub bd_mdp: str,
+    pub cache: str,
+    pub nas: str,
+    /// Les dossiers de la médiathèque, vus par Jellyfin et sous `nas`.
+    pub dossiers: Vec<Dossier>,
+    pub release: str,
+    /// Où demander si une partie de jeu est en cours sur la machine. Vide : aucun jeu n'y tourne.
+    pub salles: str,
+}
+
+@derive(Eq, Show)
+pub struct Faux { pub detail: str }
+
+priv fn variable(nom: str, defaut: str) -> str needs { std.sys.Env } {
+    let brut = (std.sys.Env.var(nom) ?? "").trim()
+    if brut.is_empty() { defaut.clone() } else { brut }
+}
+
+priv fn exiger(nom: str) -> str needs { std.sys.Env } fails { Faux } {
+    let v = variable(nom, "")
+    if v.is_empty() { fail Faux { detail: "$nom manque" } }
+    v
+}
+
+/// Une adresse `http(s)://machine[:port]`, sans barre finale ni chemin.
+priv fn adresse(nom: str, brut: str) -> str fails { Faux } {
+    let v = std.text.strip_suffix(brut, "/") ?? brut.clone()
+    let machine = std.text.strip_prefix(v, "https://") ?? (std.text.strip_prefix(v, "http://") ?? "")
+    if machine.is_empty() || machine.contains("/") || machine.contains("@") || machine.contains(" ") {
+        fail Faux { detail: "$nom : « $brut » n'est pas une adresse comme http://machine:port" }
+    }
+    v
+}
+
+/// Un chemin absolu, sans barre finale ni détour.
+priv fn est_un_chemin(v: str) -> bool { v.starts_with("/") && v.len() > 1 && !"$v/".contains("//") && !"$v/".contains("/../") }
+
+priv fn dossier(nom: str, v: str) -> str fails { Faux } {
+    if !v.starts_with("/") || v.len() < 2 || v.ends_with("/") {
+        fail Faux { detail: "$nom : « $v » n'est pas un chemin absolu sans barre finale" }
+    }
+    v.clone()
+}
+
+/// Le contenu d'un fichier de secret. L'erreur nomme la variable, jamais le contenu.
+priv fn secret(nom: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Faux } {
+    let chemin = exiger(nom)?
+    let lu = (std.sys.Fs.read_text(chemin) catch {
+        std.sys.IoError { kind, .. } => fail Faux { detail: "$nom : fichier illisible ($kind)" },
+        std.Malformed { .. } => fail Faux { detail: "$nom : ce n'est pas du texte" },
+    }).trim()
+    if lu.is_empty() || lu.contains("\n") { fail Faux { detail: "$nom : le fichier doit tenir en une ligne" } }
+    lu
+}
+
+/// Les bibliothèques des cinq chaînes. Leurs identifiants changent d'un Jellyfin à l'autre : pas de valeur par défaut. Il les
+/// faut toutes, et différentes, car un élément n'a de place que dans une chaîne.
+priv fn bibliotheques() -> Map<str, str> needs { std.sys.Env } fails { Faux } {
+    let toutes: Map<str, str> = Map.new()
+    let vues: Map<str, str> = Map.new()
+    for d in definitions() {
+        let v = std.text.lower(exiger(d.reglage)?)
+        if v.len() != 32 || v.contains("-") || !est_identifiant(v) {
+            fail Faux { detail: "${d.reglage} : « $v » n'est pas un identifiant de bibliothèque Jellyfin (32 chiffres hexadécimaux)" }
+        }
+        if vues.lookup(v) is .Some(autre) { fail Faux { detail: "${d.reglage} : même bibliothèque que $autre" } }
+        let _ = vues.insert(v.clone(), d.reglage.clone())
+        let _ = toutes.insert(d.id.clone(), v)
+    }
+    toutes
+}
+
+/// Où sont, sur notre montage, les dossiers que Jellyfin connaît : `/media/films=Films:/media/series=Series`. Chacun range
+/// comme il veut : pas de valeur par défaut. Un fichier d'un autre dossier ne passe pas.
+priv fn dossiers(nom: str) -> Vec<Dossier> needs { std.sys.Env } fails { Faux } {
+    let brut = exiger(nom)?
+    let tous: Vec<Dossier> = []
+    for paire in brut.split(":") {
+        let d = paire.split("=")
+        if d.len() != 2 || !est_un_chemin(d[0]) || !est_un_chemin("/${d[1]}") {
+            fail Faux { detail: "$nom : « $paire » n'est pas une paire comme /media/films=Films" }
+        }
+        tous.push(Dossier { chez_lui: d[0].clone(), chez_nous: d[1].clone() })
+    }
+    tous
+}
+
+pub fn lire_config() -> Config needs { std.sys.Env, std.sys.Fs } fails { Faux } {
+    let port_brut = variable("SOUSOUTOON_PORT", "8350")
+    let port = std.num.parse_u64(port_brut) ?? 0
+    if port == 0 || port > 65_535 { fail Faux { detail: "SOUSOUTOON_PORT : « $port_brut » n'est pas un port" } }
+    let nas = dossier("SOUSOUTOON_NAS", variable("SOUSOUTOON_NAS", "/mnt/nas-antenne"))?
+    // Le montage ordinaire du NAS, souvent là, attend sans fin un NAS qui se tait : ffmpeg s'y bloquerait sans qu'on puisse
+    // le tuer. Le nôtre rend une erreur. Jamais l'autre, même par erreur.
+    if nas == "/mnt/nas" || nas.starts_with("/mnt/nas/") {
+        fail Faux { detail: "SOUSOUTOON_NAS : /mnt/nas est interdit, utiliser /mnt/nas-antenne" }
+    }
+    let bd = exiger("SOUSOUTOON_BD")?
+    if !(bd.starts_with("postgres://") || bd.starts_with("postgresql://")) {
+        fail Faux { detail: "SOUSOUTOON_BD : attendu postgres://utilisateur@machine:port/base" }
+    }
+    let salles = variable("SOUSOUTOON_SALLES", "")
+    if !salles.is_empty() && !salles.starts_with("http://") { fail Faux { detail: "SOUSOUTOON_SALLES : attendu une adresse http://" } }
+    let revision = variable("SOUSOUTOON_REVISION", "")
+    Config {
+        port: port.to_u16(),
+        origine: adresse("SOUSOUTOON_ORIGINE", exiger("SOUSOUTOON_ORIGINE")?)?,
+        admin: std.text.lower(variable("SOUSOUTOON_ADMIN", "")),
+        jellyfin: adresse("SOUSOUTOON_JELLYFIN", variable("SOUSOUTOON_JELLYFIN", "http://127.0.0.1:8096"))?,
+        cle: secret("SOUSOUTOON_CLE_JELLYFIN")?,
+        bibliotheques: bibliotheques()?,
+        tailscaled: dossier("SOUSOUTOON_TAILSCALED", variable("SOUSOUTOON_TAILSCALED", "/run/tailscale/tailscaled.sock"))?,
+        bd,
+        bd_mdp: secret("SOUSOUTOON_BD_MDP")?,
+        cache: dossier("SOUSOUTOON_CACHE", variable("SOUSOUTOON_CACHE", "/var/cache/sousoutoon"))?,
+        nas,
+        dossiers: dossiers("SOUSOUTOON_DOSSIERS")?,
+        // La version affichée ne vaut pas un refus de démarrer.
+        release: if revision.is_empty() { "inconnue" } else { (std.sys.Fs.read_text(revision) ?? "inconnue").trim() },
+        salles,
+    }
+}

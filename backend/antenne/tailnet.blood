@@ -1,0 +1,143 @@
+/// Qui parle : la question est posée à tailscaled, sur sa socket Unix. Le client de `http` ne parle que
+/// TCP, donc la requête est écrite à la main au-dessus de `http.Socket`, qui apporte les délais.
+namespace antenne
+
+priv const DELAI_WHOIS_MS: u64 = 1_000
+priv const PLAFOND_WHOIS: u64 = 1024 * 1024
+/// Une identité change rarement : on évite un aller-retour par requête.
+priv const DUREE_CACHE_NS: u64 = 60_000_000_000
+priv const TAILLE_CACHE: u64 = 1_024
+
+@derive(Eq, Show)
+pub struct Personne { pub id: str, pub login: str, pub nom: str }
+
+/// Le premier mot du nom : « Marie Dupont » se fait appeler Marie.
+pub fn Personne.prenom(p: Personne) -> str {
+    let mots = p.nom.split(" ")
+    let premier = mots.get_cloned(0) ?? ""
+    if premier.is_empty() { p.login.clone() } else { premier.clone() }
+}
+
+/// Pourquoi on ne sait pas qui parle.
+@derive(Eq, Show)
+pub enum SansIdentite {
+    /// Pas d'adresse exploitable dans `X-Forwarded-For`.
+    Adresse,
+    /// tailscaled ne connaît pas cette adresse, ou c'est une machine étiquetée, sans propriétaire.
+    Inconnue,
+    /// tailscaled absent, lent ou incohérent.
+    Panne { detail: str },
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct Profil {
+    @std.Json(rename: "ID") id: i64 = 0,
+    login_name: str = "",
+    display_name: str = "",
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct Noeud { tags: Option<Vec<str>> }
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+priv struct Whois { node: Option<Noeud>, user_profile: Option<Profil> }
+
+/// La dernière adresse de `X-Forwarded-For` : la seule que Caddy a écrite lui-même.
+pub fn adresse_du_pair(entete: Option<str>) -> str fails { SansIdentite } {
+    let .Some(brut) = entete else { fail .Adresse }
+    let morceaux = brut.split(",")
+    let derniere = if morceaux.is_empty() { "" } else { morceaux[morceaux.len() - 1].trim() }
+    // Des chiffres hexadécimaux, `.` et `:` : rien qui puisse s'échapper de l'adresse demandée.
+    if derniere.is_empty() || derniere.len() > 45 { fail .Adresse }
+    for i in 0..derniere.len() {
+        let c = derniere.byte(i)
+        let ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '.' || c == ':'
+        if !ok { fail .Adresse }
+    }
+    derniere
+}
+
+pub fn requete_whois(adresse: str) -> str {
+    // `[v6]:0` ou `v4:0` : sans les crochets, tailscaled répond 404.
+    let cible = if adresse.contains(":") { "%5B${adresse.replace(":", "%3A")}%5D%3A0" } else { "$adresse%3A0" }
+    "GET /localapi/v0/whois?addr=$cible HTTP/1.1\r\nHost: local-tailscaled.sock\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+}
+
+pub fn lire_whois(statut: u16, corps: [u8]) -> Personne fails { SansIdentite } {
+    // 400 : une adresse que tailscaled ne sait même pas lire (`....`), donc personne.
+    if statut == 400 || statut == 403 || statut == 404 { fail .Inconnue }
+    if statut != 200 { fail SansIdentite.Panne { detail: "statut $statut" } }
+    let lu: Whois = std.json.decode_bytes<Whois>(corps) catch {
+        std.json.Bad { at, .. } => fail SansIdentite.Panne { detail: "JSON illisible à l'octet $at" },
+    }
+    if lu.node is .Some(n) && n.tags is .Some(t) && !t.is_empty() { fail .Inconnue }
+    let .Some(p) = lu.user_profile else { fail .Inconnue }
+    let login = std.text.lower(p.login_name.trim())
+    if login.is_empty() || login == "tagged-devices" || p.id <= 0 { fail .Inconnue }
+    Personne { id: "${p.id}", login, nom: p.display_name.trim() }
+}
+
+/// Un échange HTTP/1.1 complet sur une socket Unix, sous un seul délai.
+priv fn echanger_unix(chemin: str, requete: str) -> http.Reply
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { SansIdentite }
+{
+    let limite = std.sys.Clock.now() + DELAI_WHOIS_MS * 1_000_000
+    try {
+        // `std.sys.Unix` ne se partage pas entre ouvriers : sa couche réelle est fournie ici, au plus
+        // près de l'unique appel.
+        let fd = provide { std.sys.Unix.Live } { std.sys.Unix.connect(chemin)? }
+        let s = http.Socket.from_fd(move fd)?
+        defer s.close()
+        s.write_all(requete, limite)?
+        let rx = std.bytes.Bytes.new()
+        // `Connection: close` : la fin de la réponse est la fin du flux.
+        while s.read(mut rx, 65_536, limite)? > 0 {
+            if rx.len() > PLAFOND_WHOIS { fail SansIdentite.Panne { detail: "réponse trop longue" } }
+        }
+        http.parse_reply(rx.view_of(), false)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail SansIdentite.Panne { detail: "$kind" },
+        SansIdentite.Panne { detail } => fail SansIdentite.Panne { detail },
+        _ => fail SansIdentite.Panne { detail: "réponse illisible" },
+    }
+}
+
+pub shareable service Tailnet {
+    fn qui(adresse: str) -> Personne fails { SansIdentite }
+}
+
+priv struct Vu { personne: Personne, jusqu_a: u64 }
+
+/// Une couche ne sait initialiser son état que par un appel simple, d'où cette fonction.
+priv fn cache_vide() -> std.sync.Mutex<std.SecureMap<str, Vu>> needs { std.sys.Random } fails { std.sys.IoError } {
+    std.sync.Mutex.new(std.SecureMap.new<str, Vu>()?)
+}
+
+/// Le vrai tailscaled, avec une mémoire d'une minute par adresse.
+pub layer Tailnet.Tailscaled(chemin: str): Tailnet
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError }
+{
+    let cache: std.sync.Mutex<std.SecureMap<str, Vu>> = cache_vide()?
+
+    fn qui(adresse: str) -> Personne fails { SansIdentite } {
+        let maintenant = std.sys.Clock.now()
+        let connu: Option<Personne> = cache.with { c =>
+            match c.get_view_str(adresse) {
+                .Some(v) if v.jusqu_a > maintenant => .Some(v.personne.clone()),
+                _ => .None,
+            }
+        }
+        if connu is .Some(p) { return p }
+        // Hors du verrou : tailscaled peut mettre une seconde à répondre.
+        let rep = echanger_unix(chemin, requete_whois(adresse))?
+        let personne = lire_whois(rep.status, rep.body)?
+        cache.with { mut c =>
+            if c.len() >= TAILLE_CACHE { c.clear() }
+            let _ = c.put(adresse.clone(), Vu { personne: personne.clone(), jusqu_a: maintenant + DUREE_CACHE_NS })
+        }
+        personne
+    }
+}

@@ -1,0 +1,77 @@
+/// Ce qui lance des processus sur les fichiers du NAS, derrière un service : les tests en mettent un
+/// faux, et le reste du code ne dépend pas de ffmpeg.
+namespace antenne
+
+pub shareable service Atelier {
+    fn examiner(item: str, chemin: str) -> video.Source fails { video.Refus }
+    fn controler(source: video.Source, dossier: str) -> video.Controle fails { video.Interrompu }
+    /// Écrit `dossier/nom.webp`.
+    fn image_fixe(source: video.Source, position_ms: i64, dossier: str, nom: str) -> video.Prise fails { video.Refus }
+    /// Réduit et convertit une image en webp. Faux si elle est illisible.
+    fn convertir(depuis: str, vers: str, largeur: u64) -> bool
+    /// Le NAS répond-il sur notre montage ? Faux au bout de cinq secondes de silence.
+    fn monte(l: Lieux) -> bool
+}
+
+/// Lance et attend. Vrai si tout s'est bien passé. Un programme figé par le NAS est abandonné.
+priv fn reussit(mots: [str], delai_ms: u64) -> bool needs { video.Processus } {
+    (try video.Processus.capturer(mots.to_vec(), 4_096, delai_ms)).is_ok()
+}
+
+pub layer Atelier.Vivant: Atelier needs { Carnet, video.Processus, std.sys.Fs, std.sys.Clock } {
+    fn examiner(item: str, chemin: str) -> video.Source fails { video.Refus } { video.examiner(item, chemin)? }
+    /// S'arrête dès qu'une partie de jeu commence : une lecture de fond lui prendrait le réseau et le NAS.
+    fn controler(source: video.Source, dossier: str) -> video.Controle fails { video.Interrompu } {
+        video.controler(source, dossier) { !Carnet.partie() }?
+    }
+    fn image_fixe(source: video.Source, position_ms: i64, dossier: str, nom: str) -> video.Prise fails { video.Refus } {
+        video.image_fixe(source, position_ms, dossier, nom)?
+    }
+    fn convertir(depuis: str, vers: str, largeur: u64) -> bool {
+        reussit([
+            "ffmpeg", "-nostdin", "-v", "error", "-i", depuis.clone(), "-vf", "scale=min($largeur\\,iw):-2",
+            "-frames:v", "1", "-c:v", "libwebp", "-quality", "82", "-f", "webp", "-y", vers.clone(),
+        ], 20_000)
+    }
+    /// `stat -f` interroge le NAS à chaque fois. `test -d` se contenterait des attributs gardés par NFS : NAS
+    /// éteint, il dirait oui pendant dix minutes (`actimeo` dans deploy/mnt-nas-antenne.mount.template).
+    fn monte(l: Lieux) -> bool { reussit(["stat", "-f", temoin(l)], 5_000) }
+}
+
+/// Le motif d'un refus, pour un journal ou pour `controle_detail`.
+pub fn dire_refus(r: video.Refus) -> str {
+    match r {
+        .Complet => "trop de conversions en cours",
+        .Illisible { detail } => detail.clone(),
+        .Perdue => "séance perdue",
+        .Invalide { detail } => "demande invalide : $detail",
+    }
+}
+
+/// Ce qu'on interroge pour savoir si le NAS est là : le premier dossier sur le chemin de la médiathèque. Le point de
+/// montage, lui, existe toujours.
+pub fn temoin(l: Lieux) -> str {
+    let premier = if l.dossiers.get_cloned(0) is .Some(d) { d.chez_nous.split("/").get_cloned(0) ?? "" } else { "" }
+    "${l.nas}/$premier"
+}
+
+/// La bibliothèque d'un chemin de Jellyfin : son dossier sur notre montage, et le reste du chemin.
+priv fn situer(chemin: str, l: Lieux) -> Option<(str, str)> {
+    for d in l.dossiers {
+        if (try std.text.strip_prefix(chemin, "${d.chez_lui}/")) is .Ok(reste) {
+            if reste.is_empty() || "/$reste/".contains("/../") { return .None }
+            return .Some(("${l.nas}/${d.chez_nous}", reste.clone()))
+        }
+    }
+    .None
+}
+
+/// Du chemin de Jellyfin au nôtre. `.None` : hors des bibliothèques connues, on n'y touche pas.
+pub fn chemin_du_nas(chemin: str, l: Lieux) -> Option<str> {
+    if situer(chemin, l) is .Some((dossier, reste)) { .Some("$dossier/$reste") } else { .None }
+}
+
+/// Le dossier de sa bibliothèque, sur notre montage.
+pub fn dossier_du_nas(chemin: str, l: Lieux) -> Option<str> {
+    if situer(chemin, l) is .Some((dossier, _)) { .Some(dossier.clone()) } else { .None }
+}

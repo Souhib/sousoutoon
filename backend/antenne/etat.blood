@@ -1,0 +1,199 @@
+/// Ce qui est à l'antenne, en mémoire : la grille qu'on montre, les images fixes, le public. La base
+/// peut s'absenter des heures, les chaînes continuent de tourner d'ici.
+///
+/// Tout ce que le site reçoit part de ce fichier, sous un seul verrou : l'ordre des numéros est
+/// l'ordre des changements, et personne ne peut s'abonner entre un changement et son annonce.
+namespace antenne
+
+pub const SUJET: str = "antenne"
+/// Ce que le site montre : le programme en cours et les onze suivants.
+pub const VISIBLES: u64 = 12
+/// Une image fixe est effacée après 60 s : ne plus en donner l'adresse un peu avant.
+priv const FIXE_VALABLE_MS: i64 = 55_000
+
+/// Un programme tel que le site le voit, et ce qu'on garde pour nous.
+@derive(Eq, Show)
+pub struct EnGrille {
+    pub vu: Passage,
+    pub brut: depot.Passage,
+    /// Son dossier dans `prep/`.
+    pub prep: str,
+}
+
+@derive(Eq, Show)
+priv struct Ecran { id: str, nom: str, passages: Vec<EnGrille>, spectateurs: u64, fixe: Option<Fixe> }
+
+priv struct Memoire { ecrans: Vec<Ecran>, dernier: u64, grille_voulue: bool }
+
+pub shareable service Etat {
+    /// Remplace la suite des programmes d'une chaîne, et l'annonce si le site y voit une différence.
+    fn poser(chaine: str, passages: Vec<EnGrille>, t: i64)
+    /// Passe aux programmes de l'instant `t`. Vrai si une chaîne a changé.
+    fn avancer(t: i64) -> bool
+    /// La prochaine fin de programme, toutes chaînes confondues.
+    fn prochaine_fin() -> Option<i64>
+    /// `.None` tant qu'aucune chaîne n'a de programme.
+    fn antenne(t: i64) -> Option<Antenne>
+    /// Abonne une connexion et lui envoie l'antenne entière.
+    fn abonner(conn: http.ConnId, t: i64)
+    /// Le programme de rang `seq`, ou celui en cours. `.None` s'il n'est pas en mémoire.
+    fn programme(chaine: str, seq: Option<i64>, t: i64) -> Option<EnGrille>
+    fn passages(chaine: str) -> Vec<EnGrille>
+    /// L'image du programme `seq`. Ignorée si la chaîne est passée à autre chose entre-temps.
+    fn poser_fixe(chaine: str, seq: i64, fixe: Fixe)
+    /// Vrai si le nombre a changé quelque part.
+    fn poser_spectateurs(par_chaine: Map<str, u64>) -> bool
+    fn demander_grille()
+    /// Vrai une seule fois par demande.
+    fn grille_demandee() -> bool
+}
+
+priv fn montrer(e: Ecran, t: i64) -> Chaine {
+    let passages: Vec<Passage> = []
+    for p in e.passages { if passages.len() < VISIBLES && p.vu.fin_ms > t { passages.push(p.vu.clone()) } }
+    let fixe: Option<Fixe> = if e.fixe is .Some(f) && t - f.prise_ms < FIXE_VALABLE_MS { .Some(f.clone()) } else { .None }
+    Chaine { id: e.id.clone(), nom: e.nom.clone(), passages, spectateurs: e.spectateurs, fixe }
+}
+
+priv fn complete(r: Memoire, t: i64) -> Antenne {
+    Antenne { maintenant_ms: t, version: r.dernier, chaines: [montrer(e, t) for e in r.ecrans] }
+}
+
+priv fn annoncer(mut r: Memoire, evenement: str, donnees: str) needs { http.SseHub } {
+    r.dernier += 1
+    let _ = http.SseHub.publish(SUJET, http.SseFrame { event: evenement.clone(), id: "${r.dernier}", data: donnees.clone() })
+}
+
+/// Le programme en tête est le même que celui que le site a déjà ?
+priv fn premier(e: Ecran, t: i64) -> Option<i64> {
+    for p in e.passages { if p.vu.fin_ms > t { return .Some(p.vu.seq) } }
+    .None
+}
+
+priv fn remplacer(etat: std.sync.Mutex<Memoire>, chaine: str, passages: [EnGrille], t: i64) needs { http.SseHub } {
+    etat.with { mut r =>
+        let annonce: Option<str> = .None
+        for e in mut r.ecrans {
+            if e.id != chaine { continue }
+            let avant = montrer(e, t)
+            let tete = premier(e, t)
+            e.passages = passages.to_vec()
+            if premier(e, t) != tete { e.fixe = .None }
+            let apres = montrer(e, t)
+            if apres != avant { annonce = .Some(std.json.encode(apres)) }
+        }
+        if annonce is .Some(texte) { annoncer(mut r, "chaine", texte) }
+    }
+}
+
+priv fn oublier_les_passes(mut passages: Vec<EnGrille>, t: i64) { passages.retain { p => p.vu.fin_ms > t } }
+
+priv fn passer(etat: std.sync.Mutex<Memoire>, t: i64) -> bool needs { http.SseHub } {
+    etat.with { mut r =>
+        let annonces: Vec<str> = []
+        for e in mut r.ecrans {
+            if e.passages.is_empty() || e.passages[0].vu.fin_ms > t { continue }
+            oublier_les_passes(mut e.passages, t)
+            e.fixe = .None
+            annonces.push(std.json.encode(montrer(e, t)))
+        }
+        for texte in annonces { annoncer(mut r, "chaine", texte) }
+        !annonces.is_empty()
+    }
+}
+
+priv fn accueillir(etat: std.sync.Mutex<Memoire>, conn: http.ConnId, t: i64) needs { http.SseHub } {
+    etat.with { mut r =>
+        let _ = http.SseHub.subscribe(conn, SUJET)
+        let texte = std.json.encode(complete(r, t))
+        let _ = http.SseHub.push_to(conn, http.SseFrame { event: "antenne", id: "${r.dernier}", data: texte })
+    }
+}
+
+priv fn photographier(etat: std.sync.Mutex<Memoire>, chaine: str, seq: i64, fixe: Fixe) needs { http.SseHub } {
+    etat.with { mut r =>
+        let bonne = false
+        for e in mut r.ecrans {
+            if e.id != chaine || premier(e, fixe.prise_ms) != .Some(seq) { continue }
+            e.fixe = .Some(fixe.clone())
+            bonne = true
+        }
+        if bonne { annoncer(mut r, "fixe", std.json.encode(EvenementFixe { chaine: chaine.clone(), fixe: fixe.clone() })) }
+    }
+}
+
+priv fn compter_public(etat: std.sync.Mutex<Memoire>, par_chaine: Map<str, u64>) -> bool needs { http.SseHub } {
+    etat.with { mut r =>
+        let annonces: Vec<str> = []
+        for e in mut r.ecrans {
+            let n = par_chaine.lookup(e.id) ?? 0
+            if n == e.spectateurs { continue }
+            e.spectateurs = n
+            annonces.push(std.json.encode(EvenementSpectateurs { chaine: e.id.clone(), spectateurs: n }))
+        }
+        for texte in annonces { annoncer(mut r, "spectateurs", texte) }
+        !annonces.is_empty()
+    }
+}
+
+priv fn trouver(etat: std.sync.Mutex<Memoire>, chaine: str, seq: Option<i64>, t: i64) -> Option<EnGrille> {
+    etat.with { r =>
+        for e in r.ecrans {
+            if e.id != chaine { continue }
+            for p in e.passages {
+                let bon = if seq is .Some(s) { p.vu.seq == s } else { p.vu.debut_ms <= t && t < p.vu.fin_ms }
+                if bon { return .Some(p.clone()) }
+            }
+        }
+        .None
+    }
+}
+
+priv fn suite(etat: std.sync.Mutex<Memoire>, chaine: str) -> Vec<EnGrille> {
+    etat.with { r =>
+        for e in r.ecrans { if e.id == chaine { return e.passages.clone() } }
+        []
+    }
+}
+
+/// `depart` : le premier numéro d'événement. L'heure en millisecondes, pour qu'il grandisse d'un
+/// démarrage à l'autre.
+priv fn memoire_vide(depart: u64) -> std.sync.Mutex<Memoire> {
+    std.sync.Mutex.new(Memoire {
+        ecrans: [Ecran { id: d.id.clone(), nom: d.nom.clone(), passages: [], spectateurs: 0, fixe: .None } for d in definitions()],
+        dernier: depart,
+        grille_voulue: true,
+    })
+}
+
+pub layer Etat.EnMemoire(depart: u64): Etat needs { http.SseHub } {
+    let etat: std.sync.Mutex<Memoire> = memoire_vide(depart)
+
+    fn poser(chaine: str, passages: Vec<EnGrille>, t: i64) { remplacer(etat, chaine, passages, t) }
+    fn avancer(t: i64) -> bool { passer(etat, t) }
+    fn prochaine_fin() -> Option<i64> {
+        etat.with { r =>
+            let fin: Option<i64> = .None
+            for e in r.ecrans {
+                if !e.passages.is_empty() && e.passages[0].vu.fin_ms < (fin ?? std.i64.MAX) { fin = .Some(e.passages[0].vu.fin_ms) }
+            }
+            fin
+        }
+    }
+    fn antenne(t: i64) -> Option<Antenne> {
+        etat.with { r => if r.ecrans.any({ e => !e.passages.is_empty() }) { .Some(complete(r, t)) } else { .None } }
+    }
+    fn abonner(conn: http.ConnId, t: i64) { accueillir(etat, conn, t) }
+    fn programme(chaine: str, seq: Option<i64>, t: i64) -> Option<EnGrille> { trouver(etat, chaine, seq, t) }
+    fn passages(chaine: str) -> Vec<EnGrille> { suite(etat, chaine) }
+    fn poser_fixe(chaine: str, seq: i64, fixe: Fixe) { photographier(etat, chaine, seq, fixe) }
+    fn poser_spectateurs(par_chaine: Map<str, u64>) -> bool { compter_public(etat, par_chaine) }
+    fn demander_grille() { etat.with { mut r => r.grille_voulue = true } }
+    fn grille_demandee() -> bool {
+        etat.with { mut r =>
+            let voulue = r.grille_voulue
+            r.grille_voulue = false
+            voulue
+        }
+    }
+}

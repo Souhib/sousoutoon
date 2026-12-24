@@ -1,0 +1,11 @@
+# Généré par deploy/install-release.sh. Ne pas modifier sur le serveur.
+[Unit]
+Description=sousoutoon+ : sentinelle toutes les 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

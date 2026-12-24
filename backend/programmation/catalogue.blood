@@ -1,0 +1,61 @@
+/// Ce qu'une chaîne peut diffuser. Les règles des cinq chaînes tiennent dans la façon de remplir le
+/// catalogue, pas dans le tirage : une série n'a qu'un seul diffusable (son S1E1), un film aussi,
+/// un dessin animé a tous ses épisodes.
+namespace programmation
+
+/// En dessous d'une minute ou au-dessus de douze heures, la durée est une erreur de Jellyfin. La
+/// diffuser donnerait des programmes d'une seconde à la chaîne, ou une chaîne bloquée des jours.
+pub const DUREE_MIN_MS: i64 = 60_000
+pub const DUREE_MAX_MS: i64 = 43_200_000
+
+/// Un fichier qui peut passer à l'antenne : un épisode, un film, un spectacle.
+@derive(Eq, Show)
+pub struct Diffusable { pub id: str, pub duree_ms: i64 }
+
+/// Une série, un dessin animé ou un film, avec ce qu'on peut en diffuser.
+@derive(Eq, Show)
+pub struct Titre { pub id: str, pub diffusables: Vec<Diffusable> }
+
+/// Un catalogue propre : trié, sans durée aberrante, sans doublon, sans titre vide.
+pub struct Catalogue {
+    priv ids: Vec<str>,
+    priv diffusables: Vec<Vec<str>>,
+    priv durees: Map<str, i64>,
+    /// Voir `laisser_finir`.
+    priv sursis: Option<str>,
+}
+
+/// Range et nettoie. Le tri compte : le tirage choisit un rang, et Jellyfin ne garantit pas l'ordre
+/// de ses réponses. Sans tri, le même état et la même graine donneraient deux grilles différentes.
+pub fn Catalogue.nouveau(titres: [Titre]) -> Catalogue {
+    let ordre: Vec<u64> = [i for i in 0..titres.len()]
+    ordre.sort_by { (a: u64, b: u64) -> Ordering => titres[a].id.cmp(titres[b].id) }
+    let c = Catalogue { ids: [], diffusables: [], durees: Map.new(), sursis: .None }
+    for i in ordre {
+        let t = titres[i]
+        if !c.ids.is_empty() && c.ids[c.ids.len() - 1] == t.id { continue }
+        let bons: Vec<str> = []
+        for d in t.diffusables {
+            if d.duree_ms < DUREE_MIN_MS || d.duree_ms > DUREE_MAX_MS || c.durees.contains(d.id) { continue }
+            c.durees.insert(d.id.clone(), d.duree_ms)
+            bons.push(d.id.clone())
+        }
+        if bons.is_empty() { continue }
+        bons.sort()
+        c.ids.push(t.id.clone())
+        c.diffusables.push(move bons)
+    }
+    c
+}
+
+/// Nombre de titres diffusables.
+pub fn Catalogue.nombre(c: Catalogue) -> u64 { c.ids.len() }
+
+/// `item` n'est plus à tirer, mais son fichier se lit encore : s'il est à l'antenne, il va au bout.
+pub fn Catalogue.laisser_finir(mut c: Catalogue, item: str) { c.sursis = .Some(item.clone()) }
+
+/// Peut-on garder ce programme à l'antenne ?
+pub fn Catalogue.peut_finir(c: Catalogue, item: str) -> bool { c.durees.contains(item) || c.sursis == .Some(item.clone()) }
+
+/// La durée d'un diffusable, `.None` s'il n'est plus au catalogue.
+pub fn Catalogue.duree(c: Catalogue, item: str) -> Option<i64> { c.durees.lookup(item) }

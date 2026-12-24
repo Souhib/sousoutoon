@@ -1,0 +1,156 @@
+/// Les tâches de fond, et ce qu'un fichier remplacé laisse derrière lui jusque dans la régie.
+namespace antenne
+
+test "fond : le catalogue se relit au quart d'heure, plus tôt après une panne, plus tard pendant une partie" {
+    let minute: i64 = 60_000
+    assert !catalogue_a_relire(14 * minute, true, false) && catalogue_a_relire(15 * minute, true, false)
+    assert !catalogue_a_relire(4 * minute, false, false) && catalogue_a_relire(5 * minute, false, false)
+    // Une partie de jeu le retient, mais pas toute une nuit.
+    for bon in [true, false] { assert !catalogue_a_relire(359 * minute, bon, true) && catalogue_a_relire(360 * minute, bon, true) }
+    // L'horloge de la machine corrigée en arrière.
+    assert catalogue_a_relire(0 - 1, true, true)
+}
+
+test "fond : une partie se lit dans les salles du jeu voisin, et sans adresse personne ne joue" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        assert partie_de_jeu("") == .Some(false) && http.ClientStubCtrl.requests().is_empty()
+        for (salles, voulu) in [
+            ("[]", "non"), ("[{\"ouverte\":false,\"nom\":\"a\"}]", "non"), ("[{\"ouverte\":false},{\"ouverte\":true}]", "oui"), ("pas du JSON", "on ne sait pas"),
+        ] {
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on(.Get, http.StubMatch.Any, 200u16, salles)
+            let vu = if partie_de_jeu("http://jeu.essai/salles") is .Some(oui) { if oui { "oui" } else { "non" } } else { "on ne sait pas" }
+            assert vu == voulu
+        }
+    }
+}
+
+test "fond : la préparation regarde toutes les onze minutes si un fichier a changé" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Atelier.EnMemoire, Etat.EnMemoire(0) } {
+            poser_les_fichiers(["a"])?
+            allumer(["a"])?
+            let sel = depot.secret("noms")?
+            let c = Chantier { acces: chantier(), lieux: lieux_d_essai(), salles: "" }
+            let e = Echecs.aucun()
+            let revue: i64 = 0
+            for _i in 0..20 { let _ = tour_de_preparation(c, sel, mut e, mut revue) }
+            let lus = sql"SELECT source FROM fiches WHERE id = 'a'"
+            let avant = lus.scalar<str>()?
+            std.sys.Fs.write("/n/Films/a.mkv", b"un autre fichier".to_vec())?
+            avancer_l_horloge(659)
+            let _ = tour_de_preparation(c, sel, mut e, mut revue)
+            assert lus.scalar<str>()? == avant
+            avancer_l_horloge(1)
+            for _i in 0..3 {
+                let _ = tour_de_preparation(c, sel, mut e, mut revue)
+                assert tour_grille(sel, lieux_d_essai())
+            }
+            // Relu, et sous un autre nom pour la régie.
+            assert lus.scalar<str>()? != avant
+        }
+    }
+}
+
+test "contrôle : le verdict d'un fichier remplacé entre-temps n'est pour personne" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        Carnet.EnMemoire, Atelier.EnMemoire,
+    } {
+        provide { Etat.EnMemoire(0) } {
+            poser_les_fichiers(["a", "temoin"])?
+            allumer(["a", "temoin"])?
+            let sel = depot.secret("noms")?
+            // Un autre film se lit : s'il y a un coupable, c'est bien ce fichier.
+            for id in ["a", "temoin"] { depot.poser_source(id, std.json.encode(source_d_essai(id, 5_400_000)))? }
+            // Déjà raté une fois : le prochain mauvais verdict l'écarte.
+            depot.compter_essai("a")?
+            rafraichir("films", sel, lieux_d_essai())?
+            // Le contrôle tient ce fichier-là. Pendant ce temps, on le remplace, et le suivi s'en aperçoit.
+            let ancien = a_l_antenne("a")?
+            let e = Echecs.aucun()
+            let intact = sql"SELECT count(*) FROM fiches WHERE id = 'a' AND controle = 0 AND essais = 0 AND sous_titres IS NULL AND empreinte = '9:9'"
+            for lisible in [true, false] {
+                depot.renouveler("a", "9:9")?
+                depot.compter_essai("a")?
+                std.sys.Fs.make_dir_all("/c/prep/${ancien.prep}")?
+                let verdict = video.Controle { lisible, detail: "fichier coupé", sous_titres: [3], source: source_d_essai("a", 80_000) }
+                conclure(ancien, verdict, lieux_d_essai(), mut e)?
+                assert depot.refuses()?.is_empty() && intact.scalar<i64>()? == 1 && !std.sys.Fs.exists("/c/prep/${ancien.prep}")?
+            }
+
+            // Sans remplaçant, les mêmes verdicts valent.
+            for (lisible, controle) in [(true, 1i64), (false, 2)] {
+                depot.poser_source("a", "{}")?
+                depot.compter_essai("a")?
+                rafraichir("films", sel, lieux_d_essai())?
+                let verdict = video.Controle { lisible, detail: "fichier coupé", sous_titres: [], source: source_d_essai("a", 80_000) }
+                conclure(a_l_antenne("a")?, verdict, lieux_d_essai(), mut e)?
+                assert sql"SELECT controle FROM fiches WHERE id = 'a'".scalar<i64>()? == controle
+            }
+        }
+    }
+}
+
+/// La valeur qui suit une option de ffmpeg.
+priv fn apres_l_option(args: [str], nom: str) -> str {
+    for i in 0..args.len() { if args[i] == nom && i + 1 < args.len() { return args[i + 1].clone() } }
+    ""
+}
+
+/// Un ffmpeg qui convertit d'un trait : trois secondes d'image par octet du fichier, puis une fin sans erreur.
+priv layer FfmpegDEssai: video.Processus needs { std.sys.Fs } {
+    fn lancer(args: Vec<str>, _journal: str) -> i32 fails { std.sys.IoError } {
+        let modele = apres_l_option(args, "-hls_segment_filename")
+        for i in 0..std.sys.Fs.stat(apres_l_option(args, "-i"))?.len { std.sys.write_text(modele.replace("%d", "$i"), "ts")? }
+        7
+    }
+    fn capturer(_args: Vec<str>, _plafond: u64, _delai_ms: u64) -> std.bytes.Bytes fails { video.Panne } { fail video.Panne { detail: "essai" } }
+    fn relever(_pid: i32) -> video.Fin { .Code(0) }
+    fn signaler(_pid: i32, _sig: i32) {}
+    fn abandonner(_pid: i32) {}
+}
+
+/// Ouvre le film du moment en 480, depuis son début. Rend le jeton et la durée annoncée.
+priv fn ouvrir_en_480() -> (str, i64)
+    needs { Etat, Carnet, Atelier, video.Regie, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Rejet }
+{
+    let qui = Personne { id: "1", login: "alice@exemple.test", nom: "Alice" }
+    let d = DemandeSeance { chaine: "films", seq: .None, position_ms: .Some(0), codecs: .None, qualite: .Some("480"), audio: .None, incruste: .None }
+    let s = ouvrir_seance(qui, d, lieux_d_essai(), depot.maintenant_ms())?
+    (s.jeton.clone(), s.duree_ms)
+}
+
+test "régie : un film coupé puis réparé sous le même nom retrouve toute sa durée" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Live, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        std.sys.Process.Test, http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire,
+    } {
+        provide { Atelier.EnMemoire, Etat.EnMemoire(0), FfmpegDEssai } {
+            provide { video.Regie.Vivante("/c/flux") } {
+                poser_les_fichiers([])?
+                std.sys.Fs.write("/n/Films/a.mkv", b"soixante secondes...".to_vec())?
+                allumer(["a"])?
+                let sel = depot.secret("noms")?
+                let e = Echecs.aucun()
+                // Pas encore préparé : c'est le premier spectateur qui le lit, avant comme après.
+                let (jeton, annoncee) = ouvrir_en_480()?
+                assert annoncee == 5_400_000
+                // Au bout de l'image, la régie retient où finit vraiment ce fichier.
+                assert (try video.Regie.fichier(jeton, "1", "900.ts")) is .Err(_)
+                let (_, mesuree) = ouvrir_en_480()?
+                assert mesuree == 60_000
+
+                std.sys.Fs.write("/n/Films/a.mkv", b"le film entier, cette fois".to_vec())?
+                suivre_les_fichiers(sel, lieux_d_essai(), mut e)
+                assert tour_grille(sel, lieux_d_essai())
+                let (_, entiere) = ouvrir_en_480()?
+                assert entiere == 5_400_000
+                video.Regie.arreter()
+            }
+        }
+    }
+}

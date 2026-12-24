@@ -1,0 +1,25 @@
+/// Les cinq chaînes, dans l'ordre de l'immeuble. Le tableau de docs/architecture.md, en code.
+namespace antenne
+
+/// Ce qu'une bibliothèque donne à diffuser.
+@derive(Copy, Eq, Show)
+pub enum Regle { PremierEpisode, TousLesEpisodes, Unitaires }
+
+/// `reglage` : la variable qui donne l'identifiant de sa bibliothèque dans Jellyfin (config.blood).
+@derive(Eq, Show)
+pub struct Definition { pub id: str, pub nom: str, pub reglage: str, pub regle: Regle }
+
+pub fn definitions() -> Vec<Definition> {
+    [
+        Definition { id: "series", nom: "Séries", reglage: "SOUSOUTOON_BIBLIOTHEQUE_SERIES", regle: .PremierEpisode },
+        Definition { id: "animes", nom: "Animés", reglage: "SOUSOUTOON_BIBLIOTHEQUE_ANIMES", regle: .PremierEpisode },
+        Definition { id: "dessins-animes", nom: "Dessins animés", reglage: "SOUSOUTOON_BIBLIOTHEQUE_DESSINS_ANIMES", regle: .TousLesEpisodes },
+        Definition { id: "films", nom: "Films", reglage: "SOUSOUTOON_BIBLIOTHEQUE_FILMS", regle: .Unitaires },
+        Definition { id: "spectacles", nom: "Spectacles", reglage: "SOUSOUTOON_BIBLIOTHEQUE_SPECTACLES", regle: .Unitaires },
+    ]
+}
+
+pub fn definition(id: str) -> Option<Definition> {
+    for d in definitions() { if d.id == id { return .Some(d.clone()) } }
+    .None
+}

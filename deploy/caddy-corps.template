@@ -1,0 +1,146 @@
+# Le corps du site, séparé pour être essayé tel quel sur un port local.
+
+header {
+	-Server
+	X-Content-Type-Options nosniff
+	X-Frame-Options DENY
+	Referrer-Policy same-origin
+	Cross-Origin-Opener-Policy same-origin
+	Cross-Origin-Resource-Policy same-origin
+	Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), autoplay=(self), fullscreen=(self), picture-in-picture=(self)"
+	# blob: pour MediaSource (media-src) et pour le worker que hls.js injecte
+	# (worker-src) ; pas de 'unsafe-inline' : React écrit ses styles par le DOM.
+	Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+}
+
+# Rien de tout cela n'a à venir du navigateur : l'identité se redemande à
+# tailscaled d'après X-Forwarded-For, que Caddy écrit lui-même une fois le champ
+# vidé, et X-Flux-Fichier n'est écrit que par l'application.
+request_header -X-Forwarded-*
+request_header -Tailscale-*
+request_header -Forwarded
+request_header -X-Flux-*
+request_header -Remote-*
+
+# Jamais text/event-stream ni la vidéo : une liste, pas text/*.
+encode zstd gzip {
+	minimum_length 1024
+	match {
+		header Content-Type application/json*
+		header Content-Type application/vnd.apple.mpegurl*
+		header Content-Type application/x-mpegurl*
+		header Content-Type text/vtt*
+		header Content-Type text/html*
+		header Content-Type text/plain*
+	}
+}
+
+# --- L'API et le fil d'événements : l'application -------------------------
+handle /api/* {
+	reverse_proxy 127.0.0.1:@PORT@ {
+		# Blood refuse plus de 32 champs ou 8 Kio d'en-têtes.
+		header_up -Sec-Ch-*
+		header_up -Accept-Language
+		header_up -Priority
+		# Pas de flush_interval : Caddy vide déjà un text/event-stream à chaque
+		# écriture (mesuré : moins d'une milliseconde).
+		# Un redémarrage (déploiement ou trap) dure une à deux secondes.
+		lb_try_duration 5s
+		lb_try_interval 200ms
+		transport http {
+			dial_timeout 1s
+		}
+	}
+}
+
+# --- La vidéo : l'application décide, Caddy envoie le fichier --------------
+# /flux/<jeton>/<nom> : l'application lit X-Forwarded-Uri, refuse (403, 404, 503
+# avec Retry-After, rendus tels quels) ou accorde par un 204 et X-Flux-Fichier :
+# le chemin du fichier dans le cache, « flux/… » ou « prep/… ». Aucun octet de
+# vidéo ne traverse l'application.
+@flux {
+	method GET HEAD
+	path /flux/*
+}
+handle @flux {
+	forward_auth 127.0.0.1:@PORT@ {
+		uri /interne/flux
+		header_up -Sec-Ch-*
+		header_up -Accept-Language
+		header_up -Priority
+		copy_headers X-Flux-Fichier
+		lb_try_duration 5s
+		lb_try_interval 200ms
+		transport http {
+			dial_timeout 1s
+		}
+	}
+	# Même une application trompée ne peut désigner qu'un segment ou un
+	# sous-titre : ni « .. », ni fichier caché, ni autre dossier du cache.
+	@accorde header_regexp X-Flux-Fichier ^/?((?:flux|prep)/(?:[\w-]+/)*[\w-]+\.(mp4|ts|vtt))$
+	handle @accorde {
+		root * @CACHE@
+		rewrite * /{re.accorde.1}
+		# Les types sont écrits ici : pour le système, « .ts » est une
+		# traduction Qt, et nosniff interdit au navigateur de deviner.
+		map {re.accorde.2} {type_flux} {
+			mp4 video/mp4
+			ts video/mp2t
+			vtt "text/vtt; charset=utf-8"
+		}
+		# Sur une réussite seulement : un 404 gardé dix minutes empêcherait
+		# de redemander un segment effacé.
+		header {
+			match status 200 206
+			Content-Type {type_flux}
+			Cache-Control "private, max-age=600"
+		}
+		file_server
+	}
+	respond 502
+}
+
+# L'application n'expose ses routes internes qu'à Caddy.
+handle /interne/* {
+	respond 404
+}
+
+# --- Les images : des fichiers du cache ------------------------------------
+# Chacune enracinée dans son dossier : le reste du cache n'est pas lisible.
+handle_path /images/* {
+	root * @CACHE@/images
+	header {
+		match status 200
+		Cache-Control "public, max-age=31536000, immutable"
+	}
+	file_server
+}
+handle_path /fixes/* {
+	root * @CACHE@/fixes
+	header {
+		match status 200
+		Cache-Control "private, max-age=30"
+	}
+	file_server
+}
+
+# --- Le site : des fichiers -----------------------------------------------
+# Les fichiers au nom haché vivent dans shared/ et s'y accumulent : une page
+# ouverte avant un déploiement retrouve encore ses morceaux après.
+handle /assets/* {
+	root * @ROOT@/shared/web
+	@present file {path}
+	header @present Cache-Control "public, max-age=31536000, immutable"
+	file_server {
+		precompressed br gzip
+	}
+}
+
+handle {
+	root * @ROOT@/current/web
+	header Cache-Control "no-cache"
+	try_files {path} /index.html
+	file_server {
+		precompressed br gzip
+	}
+}

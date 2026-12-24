@@ -1,0 +1,259 @@
+namespace depot
+
+/// Le pire hasard pour une base qui n'a que des entiers signés : 64 bits à 1.
+layer HasardMax: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } { [0xffu8 for _i in 0..n] }
+}
+
+priv fn fiche(id: str, titre: str) -> Fiche {
+    Fiche {
+        id: id.clone(), titre: titre.clone(), nom: "L'Été 夏 صيف", nom_titre: .Some("Série"), resume: .None, annee: .Some(2001),
+        saison: .Some(1), episode: .Some(1), duree_ms: 1_500_000, chemin: "/media/x/$id.mkv", images: "{}", refus: .None,
+    }
+}
+
+priv fn titre(id: str, tmdb: str) -> FicheTitre {
+    FicheTitre { id: id.clone(), nom: "Titre $id", nom_original: .None, resume: .None, annee: .Some(2001), genres: "[]", tmdb: .Some(tmdb.clone()) }
+}
+
+/// Les pistes que la base connaît d'un fichier.
+priv fn pistes_de(id: str) -> Option<str> needs { sql.Db } fails { sql.Error } { sql"SELECT source FROM fiches WHERE id = $id".scalar<Option<str>>()? }
+
+priv fn dire_bon(id: str, sous_titres: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let pistes = pistes_de(id)? ?? ""
+    noter_bon(id, pistes, Bilan { source: pistes.clone(), detail: "", sous_titres: sous_titres.clone() })?
+}
+
+test "une graine au-dessus de i64::MAX se range et se relit" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, HasardMax } {
+        migrer()?
+        assert graine("films")? == std.u64.MAX
+        assert graine("films")? == std.u64.MAX
+    }
+}
+
+test "le catalogue se remplace, l'absent est oublié du tirage mais garde sa fiche" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        graine("animes")?
+        enregistrer("animes", [], [fiche("a", "A"), fiche("b", "A"), fiche("c", "C")])?
+        assert lire_catalogue("animes")?.nombre() == 2
+        enregistrer("animes", [], [fiche("a", "A")])?
+        let c = lire_catalogue("animes")?
+        assert c.nombre() == 1 && c.duree("a") == .Some(1_500_000) && c.duree("c") is .None
+        assert sql"SELECT nom FROM fiches WHERE id = ${"c"}".scalar<str>()? == "L'Été 夏 صيف"
+    }
+}
+
+test "autour : l'antenne puis la suite, avec les noms, et rien pendant une panne" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        std.sys.Clock.Test.advance(std.time.Duration { ns: T0_NS })
+        graine("animes")?
+        enregistrer("animes", [titre("A", "1"), titre("B", "2"), titre("C", "3")], [fiche("a", "A"), fiche("b", "B"), fiche("c", "C")])?
+        entretenir("animes", lire_catalogue("animes")?, .{})?
+        let t = maintenant_ms()
+        let p = autour("animes", t + 1_500_000, 4)?
+        assert p.len() == 4 && p[0].seq == 1 && p[0].debut_ms == t + 1_500_000 && p[1].debut_ms == p[0].fin_ms
+        assert p[0].nom == .Some("L'Été 夏 صيف") && p[0].chemin == .Some("/media/x/${p[0].item}.mkv") && p[0].titre_nom == .Some("Titre ${p[0].titre}")
+        assert autour("animes", t - 1, 4)?.is_empty()
+        assert autour("animes", t + 100 * programmation.HEURE_MS, 4)?.is_empty()
+        assert depuis("animes", 0, 3)?.map { x => x.seq } == [0, 1, 2]
+        assert depuis("animes", 9_999, 3)?.is_empty()
+    }
+}
+
+test "contrôle : un refus sort du catalogue, un fichier remplacé est à relire" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        graine("films")?
+        let bibliotheque: Vec<Fiche> = [fiche("a", "a"), fiche("b", "b"), Fiche { refus: .Some("image disque"), ..fiche("c", "c") }]
+        enregistrer("films", [], bibliotheque)?
+        assert lire_catalogue("films")?.nombre() == 2
+        poser_source("a", "{}")?
+        compter_essai("a")?
+        assert dire_bon("a", "[3,4]")?
+        assert refuser("b", .None, "fin de fichier inattendue", 0)?
+        assert lire_catalogue("films")?.nombre() == 1
+        assert refuses()?.map { e => e.detail.clone() } == ["fin de fichier inattendue", "image disque"]
+        // Relire la même bibliothèque ne change rien.
+        enregistrer("films", [], bibliotheque)?
+        assert lire_catalogue("films")?.nombre() == 1
+        assert sql"SELECT count(*) FROM fiches WHERE id = 'a' AND source = '{}' AND sous_titres = '[3,4]' AND essais = 0".scalar<i64>()? == 1
+        // Même chemin, autre durée : c'est un autre fichier.
+        enregistrer("films", [], [Fiche { duree_ms: 1_400_000, ..fiche("a", "a") }, Fiche { chemin: "/media/x/b2.mkv", ..fiche("b", "b") }])?
+        assert lire_catalogue("films")?.nombre() == 2
+        assert sql"SELECT count(*) FROM fiches WHERE id = 'a' AND source IS NULL AND sous_titres IS NULL AND essais = 0 AND controle = 0".scalar<i64>()? == 1
+        assert refuses()?.is_empty()
+    }
+}
+
+priv fn controle_de(id: str) -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT controle FROM fiches WHERE id = $id".scalar<i64>()? }
+
+test "refus : daté, revu après un jour puis de plus en plus tard, sauf l'image disque" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        graine("films")?
+        let bibliotheque: Vec<Fiche> = [fiche("a", "a"), fiche("b", "b"), Fiche { refus: .Some("image disque"), ..fiche("c", "c") }]
+        enregistrer("films", [], bibliotheque)?
+        let jour = 24 * programmation.HEURE_MS
+        let t: i64 = 1_000
+        poser_source("a", "{}")?
+        for attente in [1i64, 2, 4, 8, 16, 30, 30] {
+            assert refuser("a", pistes_de("a")?, "illisible", t)?
+            assert rouvrir(t + attente * jour - 1)? == 0 && controle_de("a")? == 2
+            // Relire la bibliothèque ne lève pas le refus, et n'efface pas sa date.
+            enregistrer("films", [], bibliotheque)?
+            t += attente * jour
+            assert rouvrir(t)? == 1 && controle_de("a")? == 0
+            assert sql"SELECT count(*) FROM fiches WHERE id = 'a' AND source IS NULL AND essais = 0".scalar<i64>()? == 1
+        }
+        // Une fois lu, il repart de zéro ; un fichier remplacé aussi.
+        poser_source("a", "{}")?
+        assert dire_bon("a", "[]")? && refuser("a", .Some("{}"), "illisible", t)?
+        assert rouvrir(t + jour)? == 1
+        assert refuser("a", .None, "illisible", t)?
+        enregistrer("films", [], [Fiche { duree_ms: 1_400_000, ..fiche("a", "a") }])?
+        assert sql"SELECT count(*) FROM fiches WHERE id = 'a' AND controle = 0 AND refus = 0 AND refus_ms IS NULL AND revoir_ms IS NULL".scalar<i64>()? == 1
+        // Absent : revu vite, et sans que cela compte contre lui.
+        for _i in 0..2 { assert mettre_de_cote("b", .None, "fichier absent", t, t + 10)? }
+        assert rouvrir(t + 10)? == 1 && sql"SELECT refus FROM fiches WHERE id = 'b'".scalar<i64>()? == 0
+        assert rouvrir(std.i64.MAX)? == 0 && controle_de("c")? == 2
+    }
+}
+
+test "refus : combien, et qui peut témoigner que la lecture marche" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        graine("films")?
+        graine("animes")?
+        let films = [fiche(id, id) for id in ["a", "b", "c", "d", "e"]]
+        enregistrer("films", [], films)?
+        enregistrer("animes", [], [fiche("z", "Z"), Fiche { refus: .Some("image disque"), ..fiche("y", "Y") }])?
+        assert temoins("films", "a")?.is_empty()
+        for id in ["a", "b", "c", "d", "z"] { poser_source(id, "{}")? }
+        assert temoins("films", "c")?.map { x => x.item.clone() } == ["d", "a", "b"]
+        assert refuser("a", .Some("{}"), "illisible", 10)? && refuser("b", .Some("{}"), "illisible", 20)?
+        assert temoins("films", "c")?.map { x => x.item.clone() } == ["d", "z"]
+        assert refus_depuis(9)? == 2 && refus_depuis(10)? == 1
+        assert part_ecartee("films")? == (2, 5) && part_ecartee("animes")? == (0, 2) && nombre_de_fichiers("animes")? == 2
+    }
+}
+
+test "fichiers à suivre : ceux de la grille à venir et les écartés, avec ce qu'on a lu d'eux" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        std.sys.Clock.Test.advance(std.time.Duration { ns: T0_NS })
+        graine("films")?
+        let bibliotheque: Vec<Fiche> = [fiche("a", "a"), fiche("b", "b"), Fiche { refus: .Some("image disque"), ..fiche("iso", "iso") }]
+        enregistrer("films", [], bibliotheque)?
+        entretenir("films", lire_catalogue("films")?, .{})?
+        let t = maintenant_ms()
+        // Jamais lus : il n'y a encore rien à comparer.
+        assert a_suivre(t)?.is_empty()
+        for id in ["a", "b"] {
+            poser_empreinte(id, "10:$id")?
+            poser_source(id, "{}")?
+        }
+        assert a_suivre(t)?.map { f => f.empreinte.clone() } == [.Some("10:a"), .Some("10:b")]
+        assert a_suivre(t + 100 * programmation.HEURE_MS)?.is_empty()
+        // Écarté, il l'est jusqu'à ce qu'un autre prenne sa place, même s'il n'est plus dans la grille.
+        assert dire_bon("a", "[3]")? && refuser("b", .Some("{}"), "illisible", t)?
+        assert a_suivre(t + 100 * programmation.HEURE_MS)?.map { f => f.item.clone() } == ["b"]
+        // Relire la bibliothèque n'y change rien, sauf si Jellyfin voit une autre durée.
+        enregistrer("films", [], bibliotheque)?
+        assert a_suivre(t + 100 * programmation.HEURE_MS)?[0].empreinte == .Some("10:b")
+        renouveler("b", "11:b")?
+        assert lire_catalogue("films")?.duree("b") is .Some(_)
+        assert sql"SELECT count(*) FROM fiches WHERE id = 'b' AND source IS NULL AND controle = 0 AND refus = 0 AND refus_ms IS NULL AND revoir_ms IS NULL AND empreinte = '11:b'".scalar<i64>()? == 1
+        enregistrer("films", [], [Fiche { duree_ms: 1_400_000, ..fiche("a", "a") }])?
+        assert sql"SELECT count(*) FROM fiches WHERE id = 'a' AND empreinte IS NULL AND source IS NULL".scalar<i64>()? == 1
+    }
+}
+
+test "verdict : rendu sur l'ancien fichier, il ne touche pas son remplaçant" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        graine("films")?
+        enregistrer("films", [], [fiche("a", "a")])?
+        poser_source("a", "ancien")?
+        let bon = Bilan { source: "ancien, mesuré", detail: "", sous_titres: "[3]" }
+        // Remplacé pendant le contrôle : d'abord sans pistes, puis avec les siennes.
+        renouveler("a", "2:2")?
+        for _i in 0..2 {
+            assert !noter_bon("a", "ancien", bon)? && !refuser("a", .Some("ancien"), "abîmé", 5)?
+            assert !mettre_de_cote("a", .Some("ancien"), "fichier absent", 5, 10)?
+            assert sql"SELECT count(*) FROM fiches WHERE controle = 0 AND sous_titres IS NULL AND refus = 0 AND revoir_ms IS NULL".scalar<i64>()? == 1
+            poser_source("a", "neuf")?
+        }
+        // Déjà lu par quelqu'un d'autre : « je n'arrive pas à le lire » ne tient plus.
+        assert !refuser("a", .None, "examen impossible", 5)?
+        assert noter_bon("a", "neuf", Bilan { source: "neuf, mesuré", ..bon.clone() })? && pistes_de("a")? == .Some("neuf, mesuré")
+    }
+}
+
+test "image disque : son refus part avec elle quand un vrai film la remplace" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        graine("films")?
+        let iso = Fiche { chemin: "/media/x/film.iso", refus: .Some("image disque (.iso)"), ..fiche("vieux", "vieux") }
+        enregistrer("films", [titre("vieux", "100")], [iso.clone()])?
+        assert refuses()?.len() == 1 && lire_catalogue("films")?.nombre() == 0
+        // Un autre nom de fichier : Jellyfin lui donne un autre identifiant.
+        enregistrer("films", [titre("neuf", "100")], [Fiche { chemin: "/media/x/film.mkv", ..fiche("neuf", "neuf") }])?
+        assert refuses()?.is_empty() && lire_catalogue("films")?.duree("neuf") is .Some(_)
+        // Le même identifiant, s'il le gardait.
+        enregistrer("films", [titre("vieux", "100")], [Fiche { chemin: "/media/x/film.mkv", ..fiche("vieux", "vieux") }])?
+        assert refuses()?.is_empty() && lire_catalogue("films")?.duree("vieux") is .Some(_)
+    }
+}
+
+test "une ligne refusée par la base est nommée, et la bibliothèque garde l'ancien catalogue" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        graine("films")?
+        enregistrer("films", [titre("a", "1")], [fiche("a", "a")])?
+        let nomme = ""
+        enregistrer("films", [titre("b", "2")], [fiche("b", "b"), Fiche { nom: "Sans durée", duree_ms: 0, ..fiche("c", "c") }]) catch {
+            Refusee { element } => nomme = element.clone(),
+            e => fail e,
+        }
+        assert nomme == "Sans durée"
+        assert lire_catalogue("films")?.duree("a") is .Some(_) && nombre_de_titres("films")? == 1
+    }
+}
+
+test "le français trouvé reste, sauf si le numéro TMDB change" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        graine("films")?
+        enregistrer("films", [titre("a", "100")], [])?
+        noter_francais("a", .Some("La Fusée"), .Some("Un savant…"), 5)?
+        enregistrer("films", [titre("a", "100")], [])?
+        assert sql"SELECT nom_fr FROM titres WHERE id = 'a'".scalar<Option<str>>()? == .Some("La Fusée")
+        enregistrer("films", [titre("a", "101")], [])?
+        assert sql"SELECT fr_ms FROM titres WHERE id = 'a'".scalar<Option<i64>>()? is .None
+    }
+}
+
+test "une série sans épisode à diffuser est nommée" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        graine("series")?
+        enregistrer("series", [titre("A", "1"), titre("B", "2")], [fiche("a", "A")])?
+        assert sans_episode()? == [Ecarte { chaine: "series", nom: "Titre B", detail: "aucun épisode 1" }]
+    }
+}
+
+test "réglages et secret : relus tels quels" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        assert lire_reglages("7")? is .None
+        let r = Reglages { langue: "vo", sous_titres: "jamais", voyage: 0 }
+        ecrire_reglages("7", Reglages { langue: "vf", sous_titres: "auto", voyage: 1 })?
+        ecrire_reglages("7", r)?
+        assert lire_reglages("7")? == .Some(r)
+        let s = secret("noms")?
+        assert s.len() == 64 && s == secret("noms")?
+    }
+}

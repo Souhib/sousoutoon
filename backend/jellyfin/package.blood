@@ -1,0 +1,7 @@
+/// Décodage des réponses de Jellyfin. Du JSON vers des structures, sans réseau.
+Package {
+    name: "jellyfin"
+    caps: []
+    deps: [Dep { name: "programmation" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

@@ -1,0 +1,111 @@
+/// Le découpage d'un programme en segments, et la liste HLS qui les annonce.
+namespace video
+
+/// Des bornes : le début de chaque segment, puis la fin du dernier. Toujours au moins deux valeurs.
+pub const PAS_COPIE_MS: i64 = 1000
+pub const PAS_REPLI_MS: i64 = 3000
+/// Les noms de segments ont cinq chiffres.
+priv const SEGMENTS_MAX: u64 = 99_999
+/// Un reste plus court est rendu au segment précédent.
+priv const RESTE_MS: i64 = 500
+/// Un segment plus long mettrait trop de temps à arriver.
+priv const SEGMENT_MAX_MS: i64 = 30_000
+
+/// Des coupes plus rapprochées ne se distingueraient plus l'une de l'autre dans ce qu'écrit ffmpeg.
+priv const ECART_MIN_MS: i64 = 500
+
+/// Comme le muxeur `hls` de ffmpeg et comme Jellyfin : on coupe à la première image clé qui atteint
+/// l'échéance, et chaque coupe repousse l'échéance d'un pas. Mais jamais deux coupes trop proches.
+pub fn decouper_copie(cles_ms: [i64], duree_ms: i64) -> Vec<i64> {
+    let bornes: Vec<i64> = [0]
+    let echeance = PAS_COPIE_MS
+    let derniere: i64 = 0
+    for c in cles_ms {
+        if c >= duree_ms { break }
+        if c >= echeance && c - derniere >= ECART_MIN_MS {
+            bornes.push(c)
+            derniere = c
+            echeance += PAS_COPIE_MS
+        }
+    }
+    bornes.push(duree_ms)
+    bornes
+}
+
+pub fn decouper_repli(duree_ms: i64) -> Vec<i64> {
+    let bornes: Vec<i64> = [0]
+    let t = PAS_REPLI_MS
+    while t <= duree_ms - RESTE_MS && bornes.len() < SEGMENTS_MAX {
+        bornes.push(t)
+        t += PAS_REPLI_MS
+    }
+    bornes.push(std.num.max(duree_ms, 1))
+    bornes
+}
+
+/// L'horloge du fichier commence-t-elle bien près de zéro ? Sinon les premiers segments seraient vides.
+pub fn part_de_zero(index: Index) -> bool {
+    match index.cles_ms.get_cloned(0) { .Some(c) => c <= PAS_COPIE_MS, .None => false }
+}
+
+/// Peut-on couper sans réencoder ? Il faut des images clés régulières : ni un segment interminable, ni
+/// une rafale d'images clés (un fichier par image).
+pub fn coupable(index: Index, duree_ms: i64) -> bool {
+    if duree_ms <= 0 || !part_de_zero(index) { return false }
+    let n = index.cles_ms.len().to_i64()
+    if n > 4 * (duree_ms / 1000 + 1) { return false }
+    let bornes = decouper_copie(index.cles_ms, duree_ms)
+    if bornes.len() > SEGMENTS_MAX { return false }
+    let avant: i64 = 0
+    for b in bornes {
+        if b - avant > SEGMENT_MAX_MS { return false }
+        avant = b
+    }
+    true
+}
+
+pub fn nombre(bornes: [i64]) -> u64 { std.u64.saturating_sub(bornes.len(), 1) }
+
+/// Le début du segment `n`, ou la fin de tout si `n` est au-delà.
+pub fn borne(bornes: [i64], n: u64) -> i64 {
+    let dernier = nombre(bornes)
+    if n <= dernier && n < bornes.len() { bornes[n] } else if bornes.len() > 0 { bornes[bornes.len() - 1] } else { 0 }
+}
+
+/// Le segment qui contient l'instant `t_ms` ; hors du programme, le premier ou le dernier.
+pub fn segment_a(bornes: [i64], t_ms: i64) -> u64 {
+    let a: u64 = 0
+    let b = nombre(bornes)
+    // Invariant : le segment cherché est dans a..b.
+    while b > a + 1 {
+        let m = a + (b - a) / 2
+        if borne(bornes, m) <= t_ms { a = m } else { b = m }
+    }
+    a
+}
+
+/// `12345` s'écrit `12.345`.
+pub fn secondes(ms: i64) -> str {
+    let v = std.num.max(ms, 0)
+    let s = "${v / 1000}."
+    let reste = v % 1000
+    if reste < 100 { s.push("0") }
+    if reste < 10 { s.push("0") }
+    std.text.push_i64(mut s, reste)
+    s
+}
+
+/// La liste complète du programme : le navigateur voit toute la durée et peut aller n'importe où.
+pub fn texte_liste(bornes: [i64], ext: str, base: str, position_ms: i64) -> str {
+    let plus_long: i64 = 1000
+    for i in 0..nombre(bornes) { plus_long = std.num.max(plus_long, borne(bornes, i + 1) - borne(bornes, i)) }
+    let s = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n"
+    s.push("#EXT-X-TARGETDURATION:${(plus_long + 999) / 1000}\n#EXT-X-MEDIA-SEQUENCE:0\n")
+    s.push("#EXT-X-START:TIME-OFFSET=${secondes(position_ms)},PRECISE=YES\n")
+    if ext == "mp4" { s.push("#EXT-X-MAP:URI=\"$base/i.mp4\"\n") }
+    for i in 0..nombre(bornes) {
+        s.push("#EXTINF:${secondes(borne(bornes, i + 1) - borne(bornes, i))},\n$base/$i.$ext\n")
+    }
+    s.push("#EXT-X-ENDLIST\n")
+    s
+}

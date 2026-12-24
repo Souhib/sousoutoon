@@ -1,0 +1,24 @@
+/// Les réglages de chaque personne, et les quelques valeurs que l'application se garde.
+namespace depot
+
+@derive(sql.Row, Eq, Show)
+pub struct Reglages { pub langue: str, pub sous_titres: str, pub voyage: i64 }
+
+pub fn lire_reglages(personne: str) -> Option<Reglages> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT langue, sous_titres, voyage FROM personnes WHERE id = $personne".query_opt<Reglages>()?
+}
+
+pub fn ecrire_reglages(personne: str, r: Reglages) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        INSERT INTO personnes(id, langue, sous_titres, voyage) VALUES($personne, ${r.langue}, ${r.sous_titres}, ${r.voyage})
+        ON CONFLICT(id) DO UPDATE SET langue = excluded.langue, sous_titres = excluded.sous_titres, voyage = excluded.voyage
+    """.exec()?
+}
+
+/// Une valeur au hasard, tirée une seule fois puis gardée : 32 octets, en hexadécimal.
+pub fn secret(cle: str) -> str needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    if sql"SELECT valeur FROM memos WHERE cle = $cle".scalar_opt<str>()? is .Some(deja) { return deja }
+    let neuf = std.enc.hex_str(std.sys.Random.bytes(32)?)
+    sql"INSERT INTO memos(cle, valeur) VALUES($cle, $neuf) ON CONFLICT(cle) DO NOTHING".exec()?
+    sql"SELECT valeur FROM memos WHERE cle = $cle".scalar<str>()?
+}

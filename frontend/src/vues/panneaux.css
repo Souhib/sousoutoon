@@ -1,0 +1,133 @@
+.panneau {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(25em, 100vw);
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--chaux);
+  font-size: max(16px, var(--corps));
+  overflow: visible;
+  animation: panneau-entre 0.3s var(--sortie);
+}
+.panneau::backdrop {
+  background: #0a0c1080;
+}
+@keyframes panneau-entre {
+  from {
+    translate: 100% 0;
+  }
+}
+.panneau-dedans {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--volet);
+  box-shadow: -6px 0 24px #0009;
+}
+.panneau header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1em;
+  padding: max(1.1em, env(safe-area-inset-top)) 1em 0.5em 1.6em;
+}
+.panneau h2 {
+  font-size: 1.85em;
+  padding-top: 0.15em;
+}
+.panneau-corps {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #f6ead355 transparent;
+  padding: 0 1.6em max(1.6em, env(safe-area-inset-bottom));
+}
+.panneau p {
+  font-size: max(16px, 1.08em);
+  color: var(--chaux-2);
+}
+.panneau fieldset {
+  border: 0;
+  padding: 0;
+  margin: 1.1em 0 0;
+}
+.panneau legend {
+  padding: 0 0 0.2em;
+  font:
+    400 1.35em/1.1 Lalezar,
+    sans-serif;
+}
+.panneau label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.7em;
+  min-height: 2.75em;
+  margin: 0 -0.7em;
+  padding: 0.3em 0.7em 0.25em;
+  font-size: max(17px, 1.12em);
+  font-weight: 600;
+  line-height: 1.15;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.panneau label small {
+  display: block;
+  font-size: max(16px, 0.86em);
+  font-weight: 400;
+  color: var(--chaux-2);
+}
+.panneau input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.panneau label .icone {
+  visibility: hidden;
+  stroke-width: 2.6;
+}
+.panneau label:has(:checked) .icone {
+  visibility: visible;
+}
+@media (hover: hover) {
+  .panneau label:not(.ferme):hover {
+    background: #f6ead31c;
+  }
+}
+.panneau label:has(:focus-visible) {
+  background: var(--chaux);
+  color: var(--encre);
+}
+.panneau label:has(:focus-visible) small {
+  color: var(--encre);
+}
+.panneau .ferme {
+  color: var(--chaux-2);
+  cursor: default;
+}
+
+@media (max-aspect-ratio: 4/5) {
+  .panneau {
+    inset: auto 0 0;
+    width: 100%;
+    height: min(76%, 640px);
+    animation-name: panneau-monte;
+  }
+  .panneau-dedans {
+    box-shadow: 0 -6px 24px #0009;
+  }
+}
+@keyframes panneau-monte {
+  from {
+    translate: 0 100%;
+  }
+}

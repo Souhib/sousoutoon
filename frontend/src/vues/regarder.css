@@ -1,0 +1,517 @@
+.regarder {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  font-size: var(--corps);
+  transition: opacity 0.2s;
+}
+.regarder.part {
+  opacity: 0;
+  pointer-events: none;
+}
+.film {
+  position: absolute;
+  inset: 0;
+  touch-action: pan-y pinch-zoom;
+}
+.regarder:not(.la) .film,
+.regarder:not(.la) {
+  cursor: none;
+}
+.commandes {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.la > .commandes :is(.stores, .bas, .brin-debout) {
+  pointer-events: auto;
+}
+
+/* --- les stores : un lambrequin par chaîne --- */
+.stores {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  display: flex;
+  align-items: flex-start;
+  filter: drop-shadow(0 5px 7px #0008);
+  translate: 0 -118%;
+  transition: translate 0.42s var(--sortie);
+}
+.la .stores {
+  translate: 0;
+}
+.store {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 5.9em;
+  padding: 0.5em 0.7em 1.25em;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
+  line-height: 1.16;
+  background: var(--c);
+  -webkit-mask: url("../decor/lambrequin.webp") 0 0 / 100% 100%;
+  mask: url("../decor/lambrequin.webp") 0 0 / 100% 100%;
+  transition: height 0.3s var(--sortie);
+}
+.store[data-chaine="series"] {
+  --c: var(--series);
+}
+.store[data-chaine="animes"] {
+  --c: var(--animes);
+}
+.store[data-chaine="dessins-animes"] {
+  --c: var(--dessins-animes);
+}
+.store[data-chaine="films"] {
+  --c: var(--films);
+}
+.store[data-chaine="spectacles"] {
+  --c: var(--spectacles);
+}
+.store::before,
+.store::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.store::before {
+  background: url("../decor/lambrequin.webp") 0 0 / 100% 100%;
+  mix-blend-mode: multiply;
+}
+.store::after {
+  background: #0a0c10;
+  opacity: 0.44;
+  transition: opacity 0.2s;
+}
+.store > * {
+  position: relative;
+  z-index: 1;
+  white-space: nowrap;
+}
+.store .nom {
+  font-size: max(16px, 1.45em);
+}
+.store .titre {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.store .titre,
+.store .jusque {
+  font-size: max(16px, 1em);
+}
+.store .jusque {
+  color: var(--chaux);
+}
+.store[aria-current="true"] {
+  height: 7em;
+}
+.store[aria-current="true"]::after {
+  opacity: 0.12;
+}
+@media (hover: hover) {
+  .store:hover::after {
+    opacity: 0.12;
+  }
+}
+.store:focus {
+  outline: none;
+}
+.store:focus-visible::after {
+  opacity: 1;
+  background: var(--chaux);
+}
+.store:focus-visible > * {
+  color: var(--encre);
+}
+
+/* --- le bas : titre, état, corde, commandes --- */
+.pied {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+.la:not(.en-route) .pied {
+  opacity: 1;
+}
+/* On ne lit pas le titre d'une chaîne au pied d'une autre. */
+.en-route .pied {
+  transition-duration: 0.08s;
+}
+.pied .ombre {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(100% - var(--bande, 0px) - var(--haut-commandes, 50%) + 7em);
+  background: linear-gradient(#0a0c1000, #0a0c10a6 5.6em, #0a0c10c7 9em, #0a0c10de 15em, #0a0c10ec);
+}
+.pied.dessous .ombre {
+  display: none;
+}
+.bas {
+  position: absolute;
+  left: max(3.5em, env(safe-area-inset-left));
+  right: max(3.5em, env(safe-area-inset-right));
+  translate: 0 1.1em;
+  transition: translate 0.5s var(--sortie);
+}
+.la:not(.en-route) .bas,
+.debout .bas {
+  translate: none;
+}
+.tete h1 {
+  font-size: 3.5em;
+  text-wrap: balance;
+}
+.tete h1.long {
+  font-size: 2.6em;
+}
+.tete .quoi {
+  font-size: max(16px, 1.2em);
+  margin-top: 0.1em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tete .etat {
+  font-size: max(16px, 1.2em);
+  font-weight: 600;
+}
+.tete .etat.direct {
+  color: var(--ampoule);
+}
+.ligne {
+  display: flex;
+  min-height: 8.7em;
+  /* Une ligne libre au-dessus de la corde : l'étiquette de la pince s'y pose, sans toucher l'état. */
+  margin-top: 4.3em;
+}
+.ligne .corde {
+  flex: 1;
+}
+.rang {
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+}
+.bas .rang {
+  margin: 0.5em 0 0 -0.6em;
+}
+.bas .rang .geste {
+  flex: none;
+  white-space: nowrap;
+}
+.geste.seul {
+  padding-inline: 0.75em;
+  justify-content: center;
+}
+.ressort {
+  margin-left: auto;
+}
+.deux-lignes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  line-height: 1.05;
+}
+.deux-lignes small {
+  font-size: max(16px, 0.86em);
+  font-weight: 500;
+  display: flex;
+  max-width: 19em;
+}
+/* Un titre trop long s'abrège ; « depuis 12 min » reste entier. */
+.deux-lignes .depuis {
+  font-style: normal;
+}
+.deux-lignes small span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* --- le programme suivant, après la poulie --- */
+.prochain {
+  position: relative;
+  width: 16em;
+  margin-left: 1.2em;
+  margin-right: calc(-1 * max(3.5em, env(safe-area-inset-right)));
+  padding-right: max(3.5em, env(safe-area-inset-right));
+  box-sizing: content-box;
+}
+.prochain:focus {
+  outline: none;
+}
+/* Calé à gauche sur le drap, à droite sur la marge de la page. */
+.prochain-dit {
+  position: absolute;
+  left: 1.64em;
+  right: 3.18em;
+  bottom: calc(100% - 0.6em);
+  display: grid;
+  line-height: 1.12;
+  font-size: max(16px, 1.1em);
+}
+.prochain-dit b {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-weight: 700;
+  text-wrap: balance;
+}
+/* La corde continue hors de l'écran : il y a une suite, et une suite à la suite. */
+.prochain-brin {
+  position: absolute;
+  left: 0;
+  top: 1.75em;
+  width: 100%;
+  height: 1.3em;
+  overflow: visible;
+  fill: none;
+  stroke: #9b8f7c;
+  stroke-width: 0.36em;
+}
+.prochain-brin path {
+  vector-effect: non-scaling-stroke;
+}
+.prochain-drap {
+  position: absolute;
+  left: 1.8em;
+  top: 2.3em;
+  height: 5.6em;
+  --pince: 0.5em;
+}
+.prochain-lien {
+  position: absolute;
+  left: 0.6em;
+  top: calc(100% + 0.5em);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55em;
+  min-height: 2.6em;
+  padding: 0.3em 0.9em 0.25em;
+  font-size: max(16px, 1.15em);
+  font-weight: 600;
+  white-space: nowrap;
+  border-radius: 3px;
+  transition:
+    background-color 0.14s,
+    color 0.14s;
+}
+@media (hover: hover) {
+  .prochain:hover .prochain-lien {
+    background: #f6ead326;
+  }
+  .prochain:hover .tissu-toile {
+    translate: 0 4px;
+  }
+}
+.prochain:focus-visible .prochain-lien {
+  background: var(--chaux);
+  color: var(--encre);
+}
+.large .bas .rang {
+  margin-right: 18.5em;
+}
+.large .rang:not([data-serre="0"]) .discret span,
+.large .rang[data-serre="2"] .geste:not(.direct) span {
+  position: absolute;
+  clip-path: inset(50%);
+}
+
+/* --- téléphone couché : une rangée et la corde --- */
+.couche .bas {
+  font-size: 13px;
+}
+.couche .tete {
+  display: flex;
+  align-items: baseline;
+  gap: 1em;
+}
+.couche .tete h1 {
+  font-size: 26px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.couche .tete .quoi {
+  display: none;
+}
+.couche .tete .etat {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.couche .ligne {
+  margin-top: 3em;
+  min-height: 0;
+}
+.couche .rang {
+  margin-top: 0;
+}
+.couche .rang .geste,
+.debout .rang .geste {
+  min-height: 44px;
+  min-width: 44px;
+}
+.couche .pied .ombre {
+  height: calc(100% - var(--bande, 0px) - var(--haut-commandes, 50%) + 5em);
+  background: linear-gradient(#0a0c1000, #0a0c10b0 4.6em, #0a0c10d6 9em, #0a0c10ec);
+}
+
+/* Sur un téléphone, l'étiquette de l'ampoule n'a pas de place dessous : elle passe à son côté. */
+:is(.couche, .debout) .corde {
+  height: 6.5em;
+}
+:is(.couche, .debout) .corde .direct .dit,
+:is(.couche, .debout) .corde .direct[data-cote] .dit {
+  top: 1.3em;
+  transform: translateX(1.2em);
+}
+:is(.couche, .debout) .corde .direct[data-cote="d"] .dit {
+  transform: translateX(calc(-100% - 1.2em));
+}
+:is(.couche, .debout) .bout {
+  top: 3.9em;
+}
+:is(.couche, .debout) .moi .pince {
+  height: 3.5em;
+  top: -2.7em;
+}
+:is(.couche, .debout) .moi .prise {
+  top: -2.75em;
+  height: 4em;
+}
+:is(.couche, .debout) .moi .dit {
+  bottom: 2.7em;
+}
+
+/* --- téléphone debout : tout est sous le film --- */
+.debout.la,
+.debout.la .film {
+  cursor: auto;
+}
+.volet-debout,
+.brin-debout {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+.debout .bas {
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding: clamp(10px, 2vh, 26px) max(16px, 2.6vw) 6px;
+  font-size: clamp(14px, 1.95vw, 17px);
+}
+.debout .tete h1,
+.debout .tete h1.long {
+  /* Une seule ligne : plus le titre est long, plus il est petit. */
+  font-size: clamp(16px, (100vw - var(--etat, 40px)) / (var(--n) * 0.44), clamp(25px, 4.6vw, 38px));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* Lalezar descend sous sa ligne : sans cela, le jambage du « g » est coupé. */
+  padding-bottom: 0.1em;
+  margin-bottom: -0.1em;
+}
+.debout .ligne {
+  flex: 0 0 auto;
+  margin: auto 8px;
+  padding-top: 2.2em;
+  min-height: 0;
+}
+.debout .rang {
+  margin: 0 -8px;
+  gap: 0;
+}
+.debout .rang .geste.direct {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.debout .stores {
+  padding-top: env(safe-area-inset-top);
+}
+.debout .store {
+  height: calc(var(--film-y) - env(safe-area-inset-top) + 2px);
+}
+.debout .store[aria-current="true"] {
+  height: calc(var(--film-y) - env(safe-area-inset-top) + 12px);
+}
+@media (max-width: 600px) {
+  .debout .deux-lignes .depuis {
+    display: none;
+  }
+  .debout .store {
+    padding: 4px 1px 14px;
+  }
+  .debout .store[data-chaine="dessins-animes"] {
+    flex-grow: 1.05;
+  }
+  .debout .store[data-chaine="spectacles"] {
+    flex-grow: 1.4;
+  }
+  .debout .store .nom {
+    line-height: 0.96;
+    white-space: normal;
+  }
+  .debout .store .titre {
+    display: none;
+  }
+  /* Il n'y a pas la hauteur d'une ligne de plus : l'épisode ou l'année passe au bout de la ligne d'état. S'il n'y
+     tient pas, il tombe dessous, où il ne prend pas de place et ne se voit pas. */
+  .debout .tete {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    column-gap: 1em;
+    overflow: hidden;
+  }
+  .debout .tete h1 {
+    flex: 0 0 100%;
+  }
+  .debout .tete .quoi {
+    order: 1;
+    margin: 0 0 -2em;
+  }
+}
+
+/* Une tablette a la largeur, pas la hauteur : l'état passe au bout de la ligne du titre. */
+@media (min-width: 601px) {
+  .debout .tete {
+    --etat: 330px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    column-gap: 1.5em;
+  }
+  .debout .tete .etat {
+    grid-area: 1 / 2;
+  }
+}
+
+/* Le bloc écrit d'un geste reste sous les stores. */
+.avec-commandes {
+  --stores: calc(var(--corps) * 7.4);
+  --annonces: calc(var(--corps) * 8.2);
+}
+@media (max-aspect-ratio: 4/5) {
+  .avec-commandes,
+  .site {
+    --stores: 0px;
+    --annonces: 18px;
+  }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  .avec-commandes {
+    --stores: 0px;
+    --annonces: 24px;
+  }
+}

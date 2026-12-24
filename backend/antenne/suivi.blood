@@ -1,0 +1,84 @@
+/// Suivre les fichiers qu'on a déjà lus. L'un d'eux est parfois remplacé sous le même nom, mieux copié ou réparé : Jellyfin
+/// garde alors l'identifiant, et même la durée quand elle n'a pas bougé. Rien ne nous le dirait, et l'on servirait le
+/// nouveau avec les pistes, les sous-titres et le verdict de l'ancien.
+namespace antenne
+
+/// Un peu plus que les dix minutes pendant lesquelles NFS répond de mémoire (`actimeo` dans
+/// deploy/mnt-nas-antenne.mount.template) : deux tours de suite ne peuvent pas lire deux fois la même réponse.
+pub const SUIVI_MS: i64 = 660_000
+
+/// Sa taille et sa date : ce qui change dès qu'un autre fichier prend sa place.
+pub fn empreinte_de(chemin: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = std.sys.Fs.stat(chemin)?
+    "${s.len}:${s.modified.ns}"
+}
+
+/// Lit les pistes d'un fichier. Son empreinte entre dans `Source.item`, le nom sous lequel la régie retient ce qu'elle
+/// apprend en diffusant (l'image finit plus tôt qu'annoncé, la copie échoue) : le remplaçant n'en hérite pas, et un
+/// contrôle fini trop tard ne peut pas être pris pour le sien.
+pub fn lire_le_fichier(item: str, chemin: str) -> video.Source needs { Atelier, sql.Db, std.sys.Fs } fails { video.Refus } {
+    let nom = item.clone()
+    if (try empreinte_de(chemin)) is .Ok(vue) {
+        // Base muette : le suivi la posera.
+        depot.poser_empreinte(item, vue) ?? ()
+        nom = "$item@$vue"
+    }
+    Atelier.examiner(nom, chemin)?
+}
+
+/// Compare chaque fichier de la grille à venir, et chaque écarté, à ce qu'on en a lu. Un remplacé est à relire en entier ;
+/// un disparu quitte la grille, sans attendre que Jellyfin s'en aperçoive.
+pub fn suivre_les_fichiers(sel: str, l: Lieux, mut e: Echecs)
+    needs { Etat, Carnet, Atelier, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+{
+    // NAS muet : chaque question y attendrait une minute.
+    if !Atelier.monte(l) { return }
+    passer_en_revue(sel, l, mut e) catch { erreur => base_en_panne(erreur) }
+}
+
+priv fn passer_en_revue(sel: str, l: Lieux, mut e: Echecs)
+    needs { Etat, Carnet, Atelier, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error }
+{
+    for f in depot.a_suivre(depot.maintenant_ms())? {
+        let .Some(chemin) = chemin_du_nas(f.chemin, l) else { continue }
+        let vue = empreinte_de(chemin) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .NotFound {
+                    constater_l_absence(f, l, mut e)?
+                    continue
+                }
+                // Le NAS s'est tu en route : chaque fichier suivant y attendrait une minute.
+                if !Atelier.monte(l) { return }
+                // Il répond, c'est donc ce fichier ou son dossier qui se ferme. Les autres n'y sont pour rien.
+                if e.noter("ferme:${f.item}", depot.maintenant_ms()) == 1 {
+                    dire("suivi : ${f.chaine}, « ${f.nom} » ne se laisse pas regarder ($kind), on passe aux suivants")
+                }
+                continue
+            },
+        }
+        e.oublier("absent:${f.item}")
+        e.oublier("ferme:${f.item}")
+        if f.empreinte == .Some(vue.clone()) { continue }
+        if f.empreinte is .None {
+            depot.poser_empreinte(f.item, vue)?
+            continue
+        }
+        depot.renouveler(f.item, vue)?
+        e.oublier("pistes:${f.item}")
+        std.sys.Fs.remove_tree("${l.cache}/prep/${nom_cache(sel, "prep:${f.item}")}") ?? ()
+        dire("fichier remplacé : ${f.chaine}, « ${f.nom} », tout est à relire")
+        Etat.demander_grille()
+    }
+}
+
+/// Un remplacement efface l'ancien fichier un instant avant de poser le nouveau : il faut deux tours pour y croire.
+priv fn constater_l_absence(f: depot.Suivi, l: Lieux, mut e: Echecs)
+    needs { Etat, Carnet, Atelier, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error }
+{
+    for p in a_venir() {
+        if p.brut.item != f.item || p.brut.controle == .Some(2) { continue }
+        let cle = "absent:${f.item}"
+        if e.noter(cle, depot.maintenant_ms()) >= ESSAIS_MAX { let _ = refuser_fichier(p, "fichier absent", cle, l, mut e)? }
+        return
+    }
+}

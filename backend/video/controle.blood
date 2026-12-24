@@ -1,0 +1,258 @@
+/// Le contrôle d'un fichier avant sa diffusion : une lecture entière, sans rien décoder, qui sort au
+/// passage ses sous-titres en WebVTT.
+namespace video
+
+/// Une vitesse que le NAS et le réseau portent sans gêner personne.
+priv const CADENCE: str = "25"
+/// Sans progrès pendant ce temps, c'est le NAS qui est figé, pas le fichier qui est mauvais.
+priv const SILENCE_NS: u64 = 60_000_000_000
+/// Quelques erreurs se voient à peine ; au-delà, le fichier est abîmé.
+priv const ERREURS_MAX: u64 = 20
+priv const JOURNAL_LU: u64 = 262_144
+/// Un fichier peut avoir trente sous-titres ; aucun n'en a cent d'utiles.
+priv const SOUS_TITRES_MAX: u64 = 40
+
+/// Le contrôle n'a pas pu se faire : on n'en sait pas plus sur le fichier, il faudra recommencer.
+/// Surtout pas un refus : un NAS éteint ferait sortir tout le catalogue.
+@derive(Eq, Show)
+pub struct Interrompu { pub detail: str }
+
+priv fn nom_vtt(index: i64) -> str { "st-$index.vtt" }
+
+/// Le nom d'un sous-titre pendant son extraction : sous le sien, le site en recevrait une moitié et s'en contenterait.
+priv fn nom_provisoire(index: i64) -> str { "st-$index.part" }
+
+/// Où ffmpeg écrit la fin d'une piste son.
+priv fn nom_fin(index: i64) -> str { "fin-$index" }
+
+/// La lecture : images et sons vers nulle part, chaque sous-titre texte vers son fichier. Sans `-copyts`,
+/// qui fausserait la durée lue : ffmpeg ramène alors le fichier à zéro. `rendre_ms` : ce qu'il faut rendre
+/// aux répliques quand les segments, eux, gardent l'horloge du fichier.
+///
+/// Au passage, chaque son va seul dans un « segment » de cent jours, jeté lui aussi : à la fin, ffmpeg écrit dans sa
+/// liste l'instant du dernier paquet. Un TrueHD a plus de paquets que de millisecondes, et ffmpeg repousserait les
+/// doublons d'autant : on n'en garde qu'un sur deux.
+pub fn commande_controle(s: Source, rendre_ms: i64, dossier: str) -> Vec<str> {
+    let a: Vec<str> = [
+        "ffmpeg", "-hide_banner", "-v", "error", "-nostdin", "-y", "-progress", "$dossier/progres", "-stats_period", "2",
+        "-readrate", CADENCE, "-i", s.chemin.clone(),
+    ]
+    let sous_titres: Vec<i64> = []
+    let sons: Vec<str> = []
+    for p in s.pistes {
+        if p.externe { continue }
+        if p.genre == "audio" {
+            ajouter(mut sons, ["-map", "0:${p.index}", "-c", "copy"])
+            if p.codec == "truehd" || p.codec == "mlp" { ajouter(mut sons, ["-bsf:a", "noise=drop=mod(n\\,2)"]) }
+            ajouter(mut sons, [
+                "-f", "segment", "-segment_time", "9999999", "-segment_format", "framecrc", "-segment_start_number", "1",
+                "-segment_list", "$dossier/${nom_fin(p.index)}", "-segment_list_type", "csv", "pipe:%d",
+            ])
+        }
+        if p.genre == "video" || p.genre == "audio" { ajouter(mut a, ["-map", "0:${p.index}"]) }
+        if p.genre == "sous_titre" && p.texte && sous_titres.len() < SOUS_TITRES_MAX { sous_titres.push(p.index) }
+    }
+    // Le muxeur `null` proteste à chaque paquet de TrueHD : 380 000 lignes d'erreur sur un film sain.
+    ajouter(mut a, ["-c", "copy", "-f", "framecrc", "/dev/null"])
+    ajouter(mut a, sons)
+    for i in sous_titres {
+        ajouter(mut a, ["-map", "0:$i", "-c:s", "webvtt", "-output_ts_offset", "${rendre_ms}ms", "-f", "webvtt", "$dossier/${nom_provisoire(i)}"])
+    }
+    a
+}
+
+/// La conversion d'un sous-titre externe. Un vieux fichier est en Windows-1252, pas en UTF-8.
+pub fn commande_externe(chemin: str, ancien: bool, sortie: str) -> Vec<str> {
+    let a: Vec<str> = ["ffmpeg", "-hide_banner", "-v", "error", "-nostdin", "-y"]
+    if ancien { ajouter(mut a, ["-sub_charenc", "CP1252"]) }
+    ajouter(mut a, ["-i", chemin.clone(), "-map", "0:s:0", "-c:s", "webvtt", "-f", "webvtt", sortie.clone()])
+    a
+}
+
+/// Ni UTF-8 ni UTF-16 marqué (que ffmpeg reconnaît seul).
+pub fn est_ancien(o: [u8]) -> bool {
+    if o.starts_with([0xFFu8, 0xFE]) || o.starts_with([0xFEu8, 0xFF]) { return false }
+    !(try std.text.from_utf8_slice(o)).is_ok()
+}
+
+/// Le dernier instant lu, dans le fichier `-progress` de ffmpeg.
+pub fn progres_ms(texte: str) -> i64 {
+    let r: i64 = 0
+    for l in texte.lines() {
+        let v = std.text.strip_prefix(l, "out_time_us=") ?? ""
+        r = std.num.max(r, (std.num.parse_i64(v) ?? 0) / 1000)
+    }
+    r
+}
+
+/// La fin d'un son d'après la liste de ffmpeg, `pipe:1,0.000000,3600.128000`. 0 : elle n'y est pas.
+pub fn fin_mesuree(liste: str) -> i64 {
+    let champs = liste.trim().split(",")
+    if champs.len() != 3 { return 0 }
+    entier_ms(std.num.parse_f64(champs[2]) ?? 0.0)
+}
+
+/// Pourquoi cette fin ne dit rien du fichier. Le journal n'aiderait pas : sur un disque plein, il est vide. Un
+/// ffmpeg qui plante tout seul (4, 6, 7, 8, 11), lui, plante sur ce qu'il lit.
+pub fn cause_etrangere(fin: Fin) -> Option<str> {
+    match fin {
+        .Code { c: 228 } => .Some("disque plein"),
+        .Tue { s } if !(s == 4 || s == 6 || s == 7 || s == 8 || s == 11) => .Some("ffmpeg tué (signal $s)"),
+        _ => .None,
+    }
+}
+
+/// Le verdict : lisible ou non, et pourquoi. Les erreurs d'abord : elles nous font arrêter la lecture.
+/// `.Vit` : elle n'avançait plus, alors que le fichier avait déjà montré une erreur.
+pub fn juger(fin: Fin, lue_ms: i64, duree_ms: i64, erreurs: u64) -> (bool, str) {
+    if erreurs > ERREURS_MAX { return (false, "fichier abîmé : plus de $ERREURS_MAX erreurs de lecture") }
+    if fin is .Vit { return (false, "fichier abîmé : la lecture se bloque") }
+    if fin != .Code(0) { return (false, "ffmpeg abandonne la lecture ($fin)") }
+    let marge = std.num.max(10_000, duree_ms / 50)
+    if lue_ms < duree_ms - marge { return (false, "fichier coupé : ${lue_ms / 1000} s lues sur ${duree_ms / 1000}") }
+    (true, if erreurs == 0 { "" } else { "$erreurs erreurs de lecture" })
+}
+
+/// Les erreurs de lecture d'un journal. Le muxeur, lui, se plaint d'horloges que les navigateurs acceptent.
+pub fn erreurs_de(journal: str) -> u64 {
+    let n: u64 = 0
+    for l in journal.lines() {
+        let c = l.trim()
+        if !c.is_empty() && !c.starts_with("[framecrc @") && !c.starts_with("[segment @") && !c.starts_with("Last message repeated") { n += 1 }
+    }
+    n
+}
+
+/// Le disque a-t-il fait défaut pendant la lecture ? Alors elle ne dit rien du fichier.
+pub fn disque_en_panne(journal: str) -> bool {
+    for m in ["Input/output error", "Stale file handle", "Connection timed out", "Host is down", "No route to host"] {
+        if journal.contains(m) { return true }
+    }
+    false
+}
+
+/// Le journal de ffmpeg, ou son début s'il est démesuré.
+fn lire_journal(chemin: str) -> str needs { std.sys.Fs } {
+    let o = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open(chemin, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        while o.len() < JOURNAL_LU && std.sys.Fs.read_at(fd, o.len(), JOURNAL_LU - o.len(), mut o)? > 0 {}
+    } catch { std.sys.IoError { .. } => return "" }
+    std.text.from_utf8_lossy(o)
+}
+
+priv fn progres(dossier: str) -> str needs { std.sys.Fs } {
+    let o = std.sys.Fs.read_regular_bounded("$dossier/progres", PLAFOND_ENTETE) catch { std.sys.IoError { .. } => return "" }
+    o.to_str() ?? ""
+}
+
+/// Nettoie un WebVTT écrit par ffmpeg et lui donne son vrai nom. Faux, et pas de fichier, s'il ne contient aucune
+/// réplique.
+fn finir_vtt(dossier: str, index: i64) -> bool needs { std.sys.Fs } {
+    let provisoire = "$dossier/${nom_provisoire(index)}"
+    let bon = try {
+        let texte = nettoyer_vtt(std.sys.Fs.read_text(provisoire)?)
+        let utile = a_des_repliques(texte)
+        if utile { std.sys.Fs.write_atomic("$dossier/${nom_vtt(index)}", std.bytes.of_str(texte))? }
+        utile
+    } catch {
+        std.sys.IoError { .. } => false,
+        std.Malformed { .. } => false,
+    }
+    let _ = effacer(provisoire)
+    bon
+}
+
+/// Note dans `s` où finit chaque son.
+priv fn mesurer_les_sons(s: Source, rendre_ms: i64, dossier: str) -> Source needs { std.sys.Fs } {
+    let r = s.clone()
+    for p in mut r.pistes {
+        if p.genre != "audio" { continue }
+        let liste = "$dossier/${nom_fin(p.index)}"
+        let fin = fin_mesuree(std.sys.Fs.read_text(liste) ?? "")
+        if fin > 0 { p.fin_ms = fin_utile(fin + rendre_ms, s.duree_ms) }
+        let _ = effacer(liste)
+    }
+    r
+}
+
+priv fn convertir_externe(p: Piste, dossier: str) -> bool needs { Processus, std.sys.Fs, std.sys.Clock } {
+    let .Some(chemin) = p.chemin else { return false }
+    let sortie = "$dossier/${nom_provisoire(p.index)}"
+    let ok = try {
+        let brut = std.sys.Fs.read_regular_bounded(chemin, PLAFOND_ENTETE)?
+        executer(commande_externe(chemin, est_ancien(brut), sortie), "$dossier/externe", 20_000) { true }? == .Code(0)
+    } catch { std.sys.IoError { .. } => false }
+    if !ok {
+        let _ = effacer(sortie)
+        return false
+    }
+    finir_vtt(dossier, p.index)
+}
+
+/// Le premier instant du fichier, si les segments en gardent l'horloge ; sinon ils partent de zéro.
+priv fn a_rendre_ms(s: Source) -> i64 needs { Processus, std.sys.Fs } {
+    let i = match (try index_de(s)) {
+        .Ok(.Some(i)) => i,
+        _ => return 0,
+    }
+    if !part_de_zero(i) { return 0 }
+    let args: Vec<str> = ["ffprobe", "-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", "-i", s.chemin.clone()]
+    let brut = Processus.capturer(args, 100, DELAI_SONDE_MS) catch { Panne { .. } => return 0 }
+    let t = std.num.parse_f64(std.text.from_utf8_lossy(brut).trim()) ?? 0.0
+    if t > -10.0 && t < 10.0 { (t * 1000.0).to_i64() } else { 0 }
+}
+
+/// Lit tout le fichier et dit s'il est diffusable. `dossier` est à ce programme seul : il y reste un
+/// `st-<index>.vtt` par sous-titre texte, prêt à servir. Dure un vingt-cinquième du programme. `continuer`, demandé
+/// chaque seconde : faux, et l'on s'arrête là.
+pub fn controler(source: Source, dossier: str, continuer: || -> bool) -> Controle
+    needs { Processus, std.sys.Fs, std.sys.Clock } fails { Interrompu }
+{
+    let present = std.sys.Fs.exists(source.chemin) catch { std.sys.IoError { .. } => false }
+    if !present { fail Interrompu { detail: "fichier inaccessible" } }
+    let journal = "$dossier/journal"
+    creer_dossier(dossier) catch { std.sys.IoError { kind, .. } => fail Interrompu { detail: "dossier impossible ($kind)" } }
+    let _ = effacer(journal)
+    // Ceux d'une version d'avant du fichier : mieux vaut attendre les bons.
+    for p in source.pistes { if p.genre == "sous_titre" { let _ = effacer("$dossier/${nom_vtt(p.index)}") } }
+    let rendre_ms = a_rendre_ms(source)
+    let vu = ""
+    let depuis = std.sys.Clock.now()
+    let regard = depuis
+    let bloquee = false
+    let delai = std.num.clamp(source.duree_ms, 0, POSITION_MAX).to_u64() / 5 + 120_000
+    let fin = executer(commande_controle(source, rendre_ms, dossier), journal, delai) {
+        let maintenant = std.sys.Clock.now()
+        if maintenant < regard { true } else {
+            regard = maintenant + SECONDE
+            let t = progres(dossier)
+            if t != vu {
+                vu = t
+                depuis = maintenant
+            }
+            // Inutile d'aller plus loin dans un fichier abîmé, où ffmpeg peut s'endormir pour une heure.
+            bloquee = maintenant - depuis >= SILENCE_NS
+            !bloquee && continuer() && erreurs_de(lire_journal(journal)) <= ERREURS_MAX
+        }
+    } catch { std.sys.IoError { kind, .. } => fail Interrompu { detail: "ffmpeg ne se lance pas ($kind)" } }
+    let texte = lire_journal(journal)
+    let erreurs = erreurs_de(texte)
+    let lue_ms = progres_ms(progres(dossier))
+    let mot = derniere_ligne(journal, source.chemin)
+    for f in ["progres", "journal"] { let _ = effacer("$dossier/$f") }
+    if disque_en_panne(texte) { fail Interrompu { detail: "le disque a fait défaut" } }
+    if cause_etrangere(fin) is .Some(detail) { fail Interrompu { detail } }
+    if fin is .Vit && erreurs <= ERREURS_MAX && !(bloquee && erreurs > 0) { fail Interrompu { detail: "lecture interrompue" } }
+    let (lisible, detail) = juger(fin, lue_ms, source.duree_ms, erreurs)
+    if !detail.is_empty() && !mot.is_empty() { detail = "$detail : $mot" }
+    let sous_titres: Vec<i64> = []
+    for p in source.pistes {
+        if p.genre != "sous_titre" || !p.texte { continue }
+        let ok = if p.externe { convertir_externe(p, dossier) } else { finir_vtt(dossier, p.index) }
+        if ok { sous_titres.push(p.index) }
+    }
+    let _ = effacer("$dossier/externe")
+    Controle { lisible, detail, sous_titres, source: mesurer_les_sons(source, rendre_ms, dossier) }
+}

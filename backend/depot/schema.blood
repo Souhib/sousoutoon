@@ -1,0 +1,111 @@
+/// Le schéma, et sa mise à jour. Les mêmes instructions passent sur SQLite et sur PostgreSQL.
+///
+/// `BIGINT` partout : sur PostgreSQL, `INTEGER` n'a que 32 bits et refuse une date en millisecondes.
+///
+/// Avec le SQLite de Blood 0.0.19, un `UPDATE` ou un `DELETE` qui vise une clé autre qu'un `INTEGER
+/// PRIMARY KEY` relit toute la table (15 ms pour 15 000 lignes). Un seul de temps en temps, ça va ;
+/// jamais dans une boucle. `INSERT ... ON CONFLICT DO UPDATE` s'en sert bien.
+///
+/// Un `SELECT` aussi, sauf trois formes qui lisent tout : `max(x)` (préférer `ORDER BY x DESC LIMIT
+/// 1`), une borne qui est une sous-requête (la lire d'abord), et `JOIN ... ORDER BY ... LIMIT`
+/// (mettre le `LIMIT` dans une table dérivée, joindre ensuite). Mesurer sur un journal d'un an.
+namespace depot
+
+/// Une migration appliquée ne se modifie plus : `sql.migrate` compare son empreinte et refuse.
+/// Pour changer le schéma, en ajouter une.
+pub fn migrations() -> Vec<sql.Migration> {
+    [
+        sql.Migration { version: 1, name: "chaines_et_programmes", up: """
+            CREATE TABLE chaines(
+                id TEXT PRIMARY KEY,
+                graine BIGINT NOT NULL
+            );
+            CREATE TABLE programmes(
+                chaine TEXT NOT NULL REFERENCES chaines(id),
+                seq BIGINT NOT NULL CHECK (seq >= 0),
+                debut_ms BIGINT NOT NULL,
+                fin_ms BIGINT NOT NULL,
+                titre TEXT NOT NULL,
+                item TEXT NOT NULL,
+                cycle BIGINT NOT NULL,
+                cycle_item BIGINT NOT NULL,
+                PRIMARY KEY (chaine, seq),
+                CHECK (fin_ms > debut_ms)
+            );
+            CREATE UNIQUE INDEX programmes_par_debut ON programmes(chaine, debut_ms);
+        """ },
+        sql.Migration { version: 2, name: "fiches", up: """
+            CREATE TABLE fiches(
+                id TEXT PRIMARY KEY,
+                chaine TEXT NOT NULL REFERENCES chaines(id),
+                titre TEXT NOT NULL,
+                nom TEXT NOT NULL,
+                nom_titre TEXT,
+                resume TEXT,
+                annee BIGINT,
+                saison BIGINT,
+                episode BIGINT,
+                duree_ms BIGINT NOT NULL CHECK (duree_ms > 0),
+                present BIGINT NOT NULL CHECK (present IN (0, 1))
+            );
+            CREATE INDEX fiches_par_chaine ON fiches(chaine);
+        """ },
+        // `controle` : 0 à faire, 1 bon, 2 refusé. `essais` compte les lectures ratées ou commencées :
+        // il est écrit AVANT chacune, pour qu'un fichier qui tuerait le processus ne le tue pas sans fin.
+        sql.Migration { version: 3, name: "titres_sources_personnes", up: """
+            ALTER TABLE fiches ADD COLUMN chemin TEXT;
+            ALTER TABLE fiches ADD COLUMN images TEXT;
+            ALTER TABLE fiches ADD COLUMN source TEXT;
+            ALTER TABLE fiches ADD COLUMN controle BIGINT NOT NULL DEFAULT 0;
+            ALTER TABLE fiches ADD COLUMN controle_detail TEXT;
+            ALTER TABLE fiches ADD COLUMN essais BIGINT NOT NULL DEFAULT 0;
+            ALTER TABLE fiches ADD COLUMN sous_titres TEXT;
+            CREATE TABLE titres(
+                id TEXT PRIMARY KEY,
+                chaine TEXT NOT NULL REFERENCES chaines(id),
+                nom TEXT NOT NULL,
+                nom_original TEXT,
+                resume TEXT,
+                annee BIGINT,
+                genres TEXT NOT NULL,
+                tmdb TEXT,
+                nom_fr TEXT,
+                resume_fr TEXT,
+                fr_ms BIGINT,
+                present BIGINT NOT NULL CHECK (present IN (0, 1))
+            );
+            CREATE INDEX titres_par_chaine ON titres(chaine);
+            CREATE TABLE personnes(
+                id TEXT PRIMARY KEY,
+                langue TEXT NOT NULL,
+                sous_titres TEXT NOT NULL,
+                voyage BIGINT NOT NULL CHECK (voyage IN (0, 1))
+            );
+            CREATE TABLE memos(
+                cle TEXT PRIMARY KEY,
+                valeur TEXT NOT NULL
+            );
+        """ },
+        // Un refus se revoit : `revoir_ms` dit quand, `NULL` vaut jamais (image disque). `refus` en compte
+        // les refus de suite, qui l'espacent ; `refus_ms` date le dernier.
+        sql.Migration { version: 4, name: "refus_dates", up: """
+            ALTER TABLE fiches ADD COLUMN refus BIGINT NOT NULL DEFAULT 0;
+            ALTER TABLE fiches ADD COLUMN refus_ms BIGINT;
+            ALTER TABLE fiches ADD COLUMN revoir_ms BIGINT;
+        """ },
+        // La taille et la date du fichier au moment où l'on en a lu les pistes : si elles changent, un autre a pris
+        // sa place sous le même nom, et rien de ce qu'on en savait ne vaut plus.
+        sql.Migration { version: 5, name: "empreintes", up: """
+            ALTER TABLE fiches ADD COLUMN empreinte TEXT;
+        """ },
+    ]
+}
+
+/// Met la base à jour. Rend le nombre de migrations appliquées. À appeler juste après l'ouverture.
+///
+/// Par défaut, `sql.sqlite` peut perdre les dernières transactions à une coupure de courant.
+/// `FULL` attend le disque à chaque validation : 5 ms de plus, pour quelques écritures par minute.
+pub fn migrer() -> u64 needs { sql.Db } fails { sql.Error } {
+    if sql.Db.dialect() == .Sqlite { sql.exec_script("PRAGMA synchronous = FULL")? }
+    sql.migrate(migrations())?
+}

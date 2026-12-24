@@ -1,0 +1,70 @@
+/// L'état de la télé, pour la sentinelle et pour l'administrateur.
+namespace antenne
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Sante { pub ok: bool, pub base: bool, pub grille: bool }
+
+@derive(std.Json, Eq, Show)
+pub struct StatutChaine {
+    pub id: str,
+    /// `null` si la base ne répond pas.
+    pub titres: Option<i64>,
+    pub a_l_antenne: Option<str>,
+    pub prevue_jusqu_a_ms: Option<i64>,
+    pub sans_pistes: u64,
+    pub spectateurs: u64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Statut {
+    pub release: str,
+    pub uptime_s: i64,
+    /// `bon` ou `panne`.
+    pub verdict: str,
+    /// Ce qui demande quelqu'un, tout de suite.
+    pub problems: Vec<Constat>,
+    pub pages_ouvertes: u64,
+    pub chaines: Vec<StatutChaine>,
+    /// Séries sans épisode 1, ni hors-série qui en tienne lieu : elles ne passeront pas tant qu'il manque.
+    pub sans_episode: Vec<depot.Ecarte>,
+    /// Fichiers écartés, et pourquoi.
+    pub refuses: Vec<depot.Ecarte>,
+}
+
+/// Ne demande rien à la base : figée, elle retiendrait la réponse avec elle.
+pub fn sante(t: i64) -> Sante needs { Etat, Carnet } {
+    let grille = true
+    for d in definitions() { if Etat.programme(d.id, .None, t) is .None { grille = false } }
+    let base = Carnet.base_vivante(t)
+    Sante { ok: base && grille, base, grille }
+}
+
+pub fn statut(release: str, depart_ms: i64, t: i64) -> Statut needs { Etat, Carnet, http.SseHub, sql.Db } {
+    let problems = Carnet.constats(t)
+    let base = Carnet.base_vivante(t)
+    let chaines: Vec<StatutChaine> = []
+    for d in definitions() {
+        let suite = Etat.passages(d.id)
+        let sans_pistes: u64 = 0
+        for p in suite { if p.brut.source is .None { sans_pistes += 1 } }
+        let titres: Option<i64> = if base { try depot.nombre_de_titres(d.id) } else { .None }
+        let spectateurs: u64 = 0
+        if Etat.antenne(t) is .Some(a) { for c in a.chaines { if c.id == d.id { spectateurs = c.spectateurs } } }
+        chaines.push(StatutChaine {
+            id: d.id.clone(), titres,
+            a_l_antenne: if Etat.programme(d.id, .None, t) is .Some(p) { .Some(p.vu.titre.clone()) } else { .None },
+            prevue_jusqu_a_ms: if suite.is_empty() { .None } else { .Some(suite[suite.len() - 1].vu.fin_ms) },
+            sans_pistes, spectateurs,
+        })
+    }
+    Statut {
+        release: release.clone(),
+        uptime_s: (t - depart_ms) / 1_000,
+        verdict: if problems.is_empty() { "bon" } else { "panne" },
+        problems,
+        pages_ouvertes: http.SseHub.subscriber_count(SUJET),
+        chaines,
+        sans_episode: if base { depot.sans_episode() ?? [] } else { [] },
+        refuses: if base { depot.refuses() ?? [] } else { [] },
+    }
+}
