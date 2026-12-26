@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+from fractions import Fraction
 from pathlib import Path
 
 PORTE, APPLI = ("127.0.0.1", 8421), ("127.0.0.1", 8420)
@@ -30,12 +31,15 @@ CACHE = Path("/var/cache/sousoutoon-banc")
 # À côté de la copie du dépôt, comme le banc.
 EXEMPLES = Path(__file__).resolve().parents[3] / "exemples"
 REGLAGES = Path.home() / ".config/sousoutoon/deploiement.env"
-CHAINES = ["series", "animes", "dessins-animes", "films", "spectacles"]
+CATEGORIES = ["series", "animes", "dessins-animes", "films", "spectacles"]
+CHAINES = [c + suite for c in CATEGORIES for suite in ("", "-2")]
 TOUS_CODECS = ["hevc8", "hevc10", "av1", "av1_10"]
 VOISINS = [f"100.64.0.{n}" for n in range(1, 10)]
 TOLERANCE_S = 0.1
 # Le muxeur MPEG-TS de ffmpeg part toujours de 1,4 s ; hls.js le retire.
 DECALAGE_TS_S = 1.4
+# Au-delà, le serveur refuse (docs/architecture.md). Une seule peut être HDR.
+CONVERSIONS_MAX = 3
 
 rates = 0
 tampon = Path(tempfile.mkdtemp(prefix="client-"))
@@ -307,6 +311,10 @@ def source_de(passage: dict) -> dict:
         f"select f.source from programmes p join fiches f on f.id = p.item where p.chaine = '{passage['chaine']}' and p.seq = {int(passage['seq'])}"))
 
 
+def est_hdr(passage: dict) -> bool:
+    return any(p["genre"] == "video" and not p["sdr"] for p in source_de(passage)["pistes"])
+
+
 CADENCE = 8000
 
 
@@ -319,11 +327,34 @@ def enveloppe(fichier: str, depuis_s: float, duree_s: float, piste: str) -> list
     return [sum(abs(v) for v in x[i: i + pas]) / pas for i in range(0, len(x) - pas, pas)]
 
 
-def vignettes(fichier: str, depuis_s: float, duree_s: float, piste: str) -> list[tuple[float, bytes]]:
-    """Des images de 16 sur 9 en gris, et leur instant depuis `depuis_s`."""
-    r = subprocess.run(["nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin", "-ss", f"{depuis_s:.3f}", "-i", fichier, "-t", f"{duree_s:.3f}", "-map", piste,
-                        "-vf", "scale=16:9:flags=area,format=gray,metadata=mode=add:key=x:value=1,metadata=mode=print:file=/dev/stderr", "-fps_mode", "passthrough",
-                        "-f", "rawvideo", "-"], capture_output=True, check=True, stdin=subprocess.DEVNULL)
+def pq(nits: float) -> float:
+    """Une lumière comme l'écrit un film HDR10 : de 0 à 1, pour 10 000 nits (SMPTE ST 2084)."""
+    y = (nits / 10_000) ** 0.1593017578125
+    return ((0.8359375 + 18.8515625 * y) / (1 + 18.6875 * y)) ** 78.84375
+
+
+def en_sdr(pic_nits: float) -> str:
+    """Le filtre qui ramène un film HDR10 en SDR, avec le blanc à 203 nits, par la courbe de la norme (BT.2390). Le serveur suit la
+    même, mais sur la carte : ici, le processeur fait tout, et les deux calculs n'ont rien en commun."""
+    pic = pq(max(pic_nits, 204))
+    blanc = pq(203) / pic
+    genou = 2 * blanc - 1
+    # Rien ne change jusqu'au genou ; ensuite, une courbe douce mène le pic du film au blanc. `ld(0)` : la lumière, 1 au pic ;
+    # `ld(1)` : le chemin fait depuis le genou.
+    courbe = (f"st(0,val/maxval/{pic});st(1,clip((ld(0)-{genou})/{1 - genou},0,1));maxval*{pic}*if(lt(ld(0),{genou}),ld(0),"
+              f"(2*ld(1)^3-3*ld(1)^2+1)*{genou}+(ld(1)^3-2*ld(1)^2+ld(1))*{1 - genou}+(3*ld(1)^2-2*ld(1)^3)*{blanc})")
+    return (f"format=yuv444p10,zscale=matrix=gbr:range=full,format=gbrp12,lutrgb=r='{courbe}':g='{courbe}':b='{courbe}',"
+            "zscale=transfer=linear:npl=203,format=gbrpf32le,zscale=primaries=bt709:transfer=bt709:matrix=bt709:range=limited,format=yuv420p,")
+
+
+def vignettes(fichier: str, depuis_s: float, duree_s: float, piste: str, zero_s: float, avant: str = "") -> list[tuple[float, bytes]]:
+    """Des images de 16 sur 9 en gris, et leur instant depuis `zero_s`, à l'horloge du fichier. `avant` : un filtre de plus."""
+    # `-copyts` : sans lui, ffmpeg compte depuis la première image d'un MPEG-TS, et non depuis son début, où il y a déjà du son.
+    # L'écart faisait comparer chaque image à sa voisine. Et l'on réduit en deux temps, puis on passe au gris : d'un coup, ffmpeg
+    # arrondit mal, jusqu'à dix crans sur 255 pour une image de 3840 points de large.
+    r = subprocess.run(["nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin", "-copyts", "-ss", f"{depuis_s:.3f}", "-t", f"{duree_s:.3f}", "-i", fichier, "-map", piste,
+                        "-vf", f"scale=320:180:flags=area,{avant}scale=16:9:flags=area,format=yuv420p,format=gray,setpts=PTS-{zero_s:.3f}/TB,metadata=mode=add:key=x:value=1,metadata=mode=print:file=/dev/stderr",
+                        "-fps_mode", "passthrough", "-f", "rawvideo", "-"], capture_output=True, check=True, stdin=subprocess.DEVNULL)
     instants = [float(l.split("pts_time:")[1]) for l in r.stderr.decode().splitlines() if "pts_time:" in l]
     # Le filtre annonce quelques images de plus que ffmpeg n'en écrit.
     return [(t, r.stdout[i * 144: i * 144 + 144]) for i, t in enumerate(instants) if (i + 1) * 144 <= len(r.stdout)]
@@ -346,6 +377,11 @@ def meilleur_decalage(a: list[float], b: list[float], portee: int) -> tuple[int,
     return meilleur
 
 
+def ressemblance(x: bytes, y: bytes) -> float:
+    """Le même dessin, quelle que soit la lumière ? 1 : le même ; 0 : rien à voir, ou une image unie."""
+    return statistics.correlation(x, y) if min(x) < max(x) and min(y) < max(y) else 0.0
+
+
 def comparer(l: Lecture, source: dict, faute_s: float = 0.0) -> None:
     """Ce qu'on reçoit à l'instant T est-il ce que le fichier contient à l'instant T ? `faute_s` décale exprès
     la comparaison, pour prouver qu'elle voit un écart."""
@@ -354,7 +390,10 @@ def comparer(l: Lecture, source: dict, faute_s: float = 0.0) -> None:
     tout = str(l.colle())
     # `-ss` compte depuis le premier instant du fichier : pour des segments, c'est leur début.
     premier = float(json.loads(commande("ffprobe", "-v", "error", "-show_entries", "format=start_time", "-of", "json", tout))["format"]["start_time"])
-    depart_source = float(json.loads(commande("ffprobe", "-v", "error", "-show_entries", "format=start_time", "-of", "json", source["chemin"]))["format"].get("start_time", 0))
+    video = next(p for p in source["pistes"] if p["genre"] == "video")
+    sonde = json.loads(commande("ffprobe", "-v", "error", "-select_streams", str(video["index"]), "-read_intervals", f"{debut:.3f}%+#1", "-show_entries",
+                                "format=start_time:frame=color_transfer:frame_side_data=side_data_type,max_luminance", "-of", "json", source["chemin"]))
+    depart_source = float(sonde["format"].get("start_time", 0))
     t0 = premier - decalage + 1.0 + faute_s
     if l.seance["audio"] is not None:
         a = enveloppe(tout, 1.0, 12, "0:a:0")
@@ -365,25 +404,36 @@ def comparer(l: Lecture, source: dict, faute_s: float = 0.0) -> None:
         else:
             # Au collage de deux morceaux, une trame de 21 ms peut se répéter : la ressemblance baisse, sans plus.
             dit(abs(d) <= 10 and c > 0.7, f"le son est celui du fichier, à {d * 10:+d} ms (ressemblance {c:.2f}), piste {l.seance['audio']}")
-    video = next(p["index"] for p in source["pistes"] if p["genre"] == "video")
+    image = (sonde.get("frames") or [{}])[0]
+    reglages = image.get("side_data_list", [])
+    pic = next((float(Fraction(x["max_luminance"])) for x in reglages if "max_luminance" in x), None)
+    # Un Dolby Vision sans image HDR10, ou un film HLG, reste tel quel : ici, on ne sait pas les convertir, et leur dessin suffit.
+    hdr10 = image.get("color_transfer") == "smpte2084"
+    hdr = hdr10 or image.get("color_transfer") == "arib-std-b67" or not video["sdr"]
+    # Le HDR10+ et le Dolby Vision changent la lumière d'une scène à l'autre : la carte en tient compte, pas nous.
+    fidele = hdr10 and pic is not None and not any("HDR10+" in x["side_data_type"] or "Dolby Vision" in x["side_data_type"] for x in reglages)
     # Depuis le tout début : ffmpeg ne sait pas se placer dans un si court MPEG-TS.
-    a = vignettes(tout, 0, 2.5, "0:v:0")
-    origine = max(depart_source, t0 - 1.5)
-    b = vignettes(source["chemin"], origine - depart_source, 3.5, f"0:{video}")
-    marge = t0 - 1.0 - origine
+    a = vignettes(tout, 0, 2.5, "0:v:0", debut + decalage)
+    b = vignettes(source["chemin"], max(0.0, debut + faute_s - 0.5 - depart_source), 3.5, f"0:{video['index']}", debut + faute_s, en_sdr(pic or 1000) if hdr10 else "")
     if not dit(len(a) > 20 and len(b) > 20, f"images à comparer ({len(a)} et {len(b)})"):
         return
-
-    def difference(d: float) -> float:
-        """Écart moyen par point si l'on suppose un retard de `d`."""
-        proches = [min(b, key=lambda y: abs(y[0] - marge - t - d))[1] for t, _ in a]
-        return sum(abs(p - q) for (_, x), y in zip(a, proches) for p, q in zip(x, y)) / (144 * len(a))
-
-    notes = {d / 1000: difference(d / 1000) for d in range(-480, 481, 40)}
+    recu = b"".join(x for _, x in a)
+    # Ce que montre le fichier aux mêmes instants, si l'on suppose un retard de `d`.
+    fichier = {d / 1000: b"".join(min(b, key=lambda y: abs(y[0] - t - d / 1000))[1] for t, _ in a) for d in range(-480, 481, 40)}
+    ecarts = {d: statistics.fmean(abs(p - q) for p, q in zip(recu, y)) for d, y in fichier.items()}
+    # D'une conversion à l'autre, la lumière change un peu, pas le dessin : c'est lui qui dit le retard. Une image presque unie
+    # n'en a pas.
+    par_dessin = hdr and statistics.pstdev(fichier[0.0]) > 3
+    notes = {d: 100 * (1 - ressemblance(recu, y)) for d, y in fichier.items()} if par_dessin else ecarts
     # Dans un plan fixe tous les retards se valent : on ne retient un écart que s'il est nettement meilleur.
     d = min(notes, key=lambda d: (notes[d] > min(notes.values()) * 1.2 + 0.5, abs(d)))
-    dit(abs(d) <= TOLERANCE_S and notes[d] < 8,
-        f"l'image est celle du fichier, à {d * 1000:+.0f} ms (différence {notes[d]:.1f} sur 255, {max(notes.values()):.1f} au pire), à partir de {debut:.0f} s")
+    pareil = ressemblance(recu, fichier[d])
+    # Un film HDR10 se juge comme un autre. Quand la lumière change d'une scène à l'autre, deux conversions justes diffèrent un peu
+    # plus ; et sans référence à nous, elle ne dit rien. On demande alors un dessin identique.
+    limite = 8 if not hdr or fidele or pareil < 0.95 else 16 if hdr10 else 255
+    dit(abs(d) <= TOLERANCE_S and ecarts[d] < limite,
+        f"l'image est celle du fichier, à {d * 1000:+.0f} ms (différence {ecarts[d]:.1f} sur 255, {max(ecarts.values()):.1f} au pire"
+        + (f", ressemblance {pareil:.2f}, HDR" if hdr else "") + f"), à partir de {debut:.0f} s")
 
 
 # --- Le service vu de la machine -----------------------------------------------------
@@ -406,10 +456,11 @@ def ffmpegs(motif: str = "/flux/") -> list[int]:
     return trouves
 
 
-def attend_sans_ffmpeg(delai: float) -> float | None:
+def attend_sans_ffmpeg(delai: float, sauf: int = 0) -> float | None:
+    """Le temps qu'il a fallu pour n'en plus voir que `sauf`. Une passe qu'on ferme met quelques centièmes à mourir."""
     depart = time.time()
     while time.time() - depart < delai:
-        if not ffmpegs():
+        if len(ffmpegs()) <= sauf:
             return time.time() - depart
         time.sleep(0.1)
     return None
@@ -432,6 +483,14 @@ def garde(nom: str, valeur: object) -> None:
 # --- Les scénarios ----------------------------------------------------------------
 
 
+def au_direct(seance: dict, demandee: float, ouverte: float) -> bool:
+    """La séance s'ouvre-t-elle à ce qui passait quand on l'a demandée ? Le serveur a lu l'heure entre ces deux instants : ni le
+    temps qu'il a mis, ni celui de la lecture qui suit n'y changent rien."""
+    debut, dernier = seance["passage"]["debut_ms"], seance["duree_ms"] - 1000
+    marge = TOLERANCE_S * 1000
+    return min(demandee * 1000 - debut, dernier) - marge <= seance["position_ms"] <= min(ouverte * 1000 - debut, dernier) + marge
+
+
 def lectures() -> None:
     """Les routes qui ne font que lire, et les réglages."""
     v = Voisin()
@@ -439,7 +498,12 @@ def lectures() -> None:
     dit(r.statut == 200 and r.json == {"ok": True, "base": True, "grille": True}, f"santé : {r.corps.decode()}")
     a = v.antenne()
     garde("Antenne", a)
-    dit([c["id"] for c in a["chaines"]] == CHAINES, "cinq chaînes, dans l'ordre")
+    dit([c["id"] for c in a["chaines"]] == CHAINES, "dix chaînes, dans l'ordre")
+    dit([(c["categorie"], c["numero"]) for c in a["chaines"]] == [(c, n) for c in CATEGORIES for n in (1, 2)], "deux par catégorie, numérotées")
+    for x, y in zip(a["chaines"][::2], a["chaines"][1::2]):
+        ensemble = [p["titre"] for p in x["passages"] for q in y["passages"]
+                    if p["titre"] == q["titre"] and p["debut_ms"] < q["fin_ms"] and q["debut_ms"] < p["fin_ms"]]
+        dit(not ensemble, f"{x['categorie']} : jamais le même titre en même temps sur les deux" + (f" : {ensemble}" if ensemble else ""))
     dit(all(len(c["passages"]) == 12 for c in a["chaines"]), "douze programmes par chaîne")
     dit(abs(a["maintenant_ms"] - time.time() * 1000) < 100, "l'heure du serveur")
     for c in a["chaines"]:
@@ -528,7 +592,7 @@ def refus() -> None:
 
 
 def direct() -> None:
-    """Le direct des cinq chaînes : délai, instants, contenu."""
+    """Le direct des dix chaînes : délai, instants, contenu."""
     v = Voisin()
     for chaine in CHAINES:
         depart = time.time()
@@ -541,8 +605,7 @@ def direct() -> None:
         l = Lecture(v, s)
         l.lire(s["position_ms"] / 1000, 0)
         premier = time.time() - depart
-        direct_ms = time.time() * 1000 - s["passage"]["debut_ms"]
-        dit(abs(direct_ms - s["position_ms"]) < 3000, f"{chaine} : en direct, {s['mode']}, ouverte en {ouverte:.2f} s, premier segment en {premier:.2f} s")
+        dit(au_direct(s, depart, depart + ouverte) and premier < 3, f"{chaine} : en direct, {s['mode']}, ouverte en {ouverte:.2f} s, premier segment en {premier:.2f} s")
         l.lire(s["position_ms"] / 1000, 30)
         d = l.verifier()
         dit(d is None, f"{chaine} : 30 s, {len(l.fichiers)} segments, instants justes" + (f" : {d}" if d else ""))
@@ -565,13 +628,16 @@ def allers_retours() -> None:
         for nom, position in (("début", 0), ("direct", None)):
             depart = time.time()
             n = v.ouvre(chaine, seq, position, **choix).json
+            au_bon_endroit = n["position_ms"] == 0 if position == 0 else au_direct(n, depart, time.time())
             v.fin(s["jeton"])
             s = n
             l = Lecture(v, s)
-            l.lire(s["position_ms"] / 1000, 8)
+            premier = time.time() - depart + l.lire(s["position_ms"] / 1000, 8)
+            # Une conversion HDR va moins vite que les autres : elle doit seulement aller plus vite que la lecture.
+            lues = time.time() - depart
             d = l.verifier()
-            attendue = 0 if position == 0 else time.time() * 1000 - s["passage"]["debut_ms"]
-            dit(d is None and abs(s["position_ms"] - attendue) < 4000, f"{chaine} {s['mode']} : retour au {nom} en {time.time() - depart:.2f} s" + (f" : {d}" if d else ""))
+            dit(d is None and au_bon_endroit and premier < 4 and lues < 8,
+                f"{chaine} {s['mode']} : retour au {nom}, à {s['position_ms'] / 1000:.0f} s, premier segment en {premier:.2f} s, 8 s lues en {lues:.2f} s" + (f" : {d}" if d else ""))
             if nom == "début":
                 comparer(l, source_de(s["passage"]))
             l.oublie()
@@ -587,8 +653,9 @@ def allers_retours() -> None:
                 comparer(l, source_de(s["passage"]))
         l.oublie()
         # Demander plus loin que le direct, c'est demander le direct.
+        depart = time.time()
         t = v.ouvre(chaine, seq, duree + 1_000_000, **choix).json
-        dit(abs(t["position_ms"] - (time.time() * 1000 - t["passage"]["debut_ms"])) < 4000, f"{chaine} : au-delà du direct, ramené au direct")
+        dit(au_direct(t, depart, time.time()), f"{chaine} : au-delà du direct, ramené au direct")
         v.fin(t["jeton"])
         v.fin(s["jeton"])
 
@@ -645,10 +712,17 @@ def fixes() -> None:
         genre = commande("ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,height", "-of", "csv=p=0", str(f)).decode().strip()
         dit(r.statut == 200 and genre.startswith("webp") and r.entetes["content-type"] == "image/webp", f"{chaine} : {genre}, {len(r.corps) // 1024} Kio, couleur {e['fixe']['couleur']}")
     depart = time.time()
-    time.sleep(22)
-    par_chaine = {c: sum(1 for q, _, n, d in fil.recus if n == "fixe" and d["chaine"] == c and q > depart) for c in CHAINES}
-    dit(all(n in (2, 3) for n in par_chaine.values()), f"renouvelées toutes les dix secondes : {par_chaine} en 22 s")
-    dit(all(c["fixe"] for c in Voisin().antenne()["chaines"]), "présentes aussi dans /api/antenne")
+    time.sleep(42)
+    fin = time.time()
+    # Un film HDR est plus long à prendre, et le serveur se repose d'autant : le tour des dix chaînes dépasse alors un peu les vingt
+    # secondes, et l'on n'en voit parfois pas deux entiers. On mesure donc l'attente entre deux images : une prise manquée la double.
+    prises = {c: [q for q, _, n, d in fil.recus if n == "fixe" and d["chaine"] == c] for c in CHAINES}
+    attentes = {c: round(max((b - a for a, b in zip(p, [*p[1:], fin])), default=fin - depart), 1) for c, p in prises.items()}
+    dit(max(attentes.values()) < 25 and all(sum(q > depart for q in p) <= 3 for p in prises.values()),
+        f"renouvelées toutes les vingt secondes, attente la plus longue : {attentes}")
+    # L'image d'un programme s'en va avec lui : celui qui vient de commencer attend la sienne un tour au plus.
+    sans = [c["id"] for c in Voisin().antenne()["chaines"] if not c["fixe"] and time.time() - c["passages"][0]["debut_ms"] / 1000 > 25]
+    dit(not sans, f"présentes aussi dans /api/antenne{', sauf ' + ', '.join(sans) if sans else ''}")
     fil.ferme()
 
 
@@ -713,16 +787,21 @@ def verifier_vtt(texte: str, source: dict, index: int) -> None:
 
 
 def pause() -> None:
-    """Une longue pause rend la passe ; à la reprise, une autre prend la suite sans trou ni répétition."""
+    """Une longue pause rend la passe ; à la reprise, une autre prend la suite sans trou ni répétition. Une chaîne par catégorie."""
     v = Voisin()
     ouvertes = []
-    for c, choix in [(c, {}) for c in CHAINES] + [("films", {"qualite": "480", "codecs": []})]:
-        l = Lecture(v, v.ouvre(c, position_ms=0, **choix).json)
+    for c, choix in [(c, {}) for c in CATEGORIES] + [("films", {"qualite": "480", "codecs": []})]:
+        r = v.ouvre(c, position_ms=0, **choix)
+        if (r.statut, r.code) == (503, "complet"):
+            converties = sum(l.ts for _, l in ouvertes)
+            dit(converties >= CONVERSIONS_MAX, f"{c} : refusée, {converties} conversions en cours")
+            continue
+        l = Lecture(v, r.json)
         l.lire(0, 5)
         v.vie(l.jeton, 1000, True)
         ouvertes.append((c, l))
     time.sleep(28)
-    dit(not ffmpegs(), f"six séances en pause depuis 28 s : {len(ffmpegs())} ffmpeg")
+    dit(not ffmpegs(), f"{len(ouvertes)} séances en pause depuis 28 s : {len(ffmpegs())} ffmpeg")
     for c, l in ouvertes:
         attend_sans_ffmpeg(5)
         v.vie(l.jeton, 1000)
@@ -748,7 +827,7 @@ def zap() -> None:
     delais, statuts, dernier = [], [], None
     for i in range(20):
         depart = time.time()
-        r = v.ouvre(CHAINES[i % 5])
+        r = v.ouvre(CHAINES[i % 10])
         delais.append(time.time() - depart)
         statuts.append(r.statut)
         if dernier:
@@ -756,7 +835,8 @@ def zap() -> None:
         dernier = r.json if r.statut == 201 else None
         time.sleep(max(0, 0.5 - (time.time() - depart)))
     dit(statuts == [201] * 20, f"vingt ouvertures : {sorted(set(statuts))}, médiane {statistics.median(delais):.2f} s, pire {max(delais):.2f} s, total {sum(delais):.1f} s")
-    dit(len(ffmpegs()) <= 1, f"une seule passe en vie ({len(ffmpegs())})")
+    t = attend_sans_ffmpeg(1, sauf=1)
+    dit(t is not None, f"une seule passe en vie, au bout de {t:.2f} s" if t is not None else f"encore {len(ffmpegs())} passes en vie au bout d'une seconde")
 
     # Le site annule aussi ses demandes : toutes lancées en même temps, plusieurs abandonnées en route.
     jetons, verrou = [], threading.Lock()
@@ -764,7 +844,7 @@ def zap() -> None:
     def presse(i: int) -> None:
         time.sleep(i * 0.1)
         w = Voisin(VOISINS[4])
-        r = w.ouvre(CHAINES[i % 5])
+        r = w.ouvre(CHAINES[i % 10])
         with verrou:
             jetons.append((r.statut, r.json.get("jeton")))
 
@@ -776,7 +856,7 @@ def zap() -> None:
     if dernier:
         v.fin(dernier["jeton"])
     dit(all(s in (201, 503) for s, _ in jetons), f"vingt demandes entremêlées en deux secondes : {sorted(s for s, _ in jetons)}")
-    dit(len(ffmpegs()) <= 5, f"une passe par chaîne au plus ({len(ffmpegs())})")
+    dit(attend_sans_ffmpeg(1, sauf=10) is not None, f"une passe par chaîne au plus ({len(ffmpegs())})")
     for _, j in jetons:
         if j:
             v.fin(j)
@@ -788,7 +868,7 @@ def coupures() -> None:
     """Des clients qui disparaissent sans prévenir, au milieu d'une demande."""
     v = Voisin(VOISINS[5])
     for i in range(12):
-        s = v.ouvre(CHAINES[i % 5]).json
+        s = v.ouvre(CHAINES[i % 10]).json
         if "liste" not in s:
             continue
         n = Liste(v.lit(s["liste"]).corps.decode())
@@ -814,12 +894,19 @@ def coupures() -> None:
 
 def charge() -> None:
     """Un foyer nombreux : neuf personnes, chacune sur sa chaîne, pendant quarante secondes."""
-    erreurs, attentes = [], []
+    erreurs, attentes, convertis, refuses = [], [], [], []
 
     def regarde(i: int) -> None:
         w = Voisin(VOISINS[i])
         try:
-            s = w.ouvre(CHAINES[i % 5]).json
+            r = w.ouvre(CHAINES[i % 10])
+            if (r.statut, r.code) == (503, "complet"):
+                refuses.append(next(c["passages"][0] for c in w.antenne()["chaines"] if c["id"] == CHAINES[i % 10]))
+                return
+            assert r.statut == 201, (r.statut, r.corps)
+            s = r.json
+            if s["mode"] == "repli":
+                convertis.append(s["passage"])
             l = Lecture(w, s)
             k = l.liste.rang(s["position_ms"] / 1000)
             fin = time.time() + 40
@@ -830,7 +917,7 @@ def charge() -> None:
                 r = l.segment(k)
                 attentes.append(time.time() - t)
                 if r.statut != 200:
-                    erreurs.append((CHAINES[i % 5], r.statut))
+                    erreurs.append((CHAINES[i % 10], r.statut))
                 k += 1
                 # Trente secondes d'avance, comme hls.js.
                 avance = l.liste.segments[k - 1][2] - joue - (time.time() - horloge)
@@ -838,7 +925,7 @@ def charge() -> None:
                     time.sleep(min(avance - 30, 5))
             w.fin(s["jeton"])
         except (AssertionError, KeyError) as e:
-            erreurs.append((CHAINES[i % 5], repr(e)[:200]))
+            erreurs.append((CHAINES[i % 10], repr(e)[:200]))
 
     fil = Fil()
     tetes = [threading.Thread(target=regarde, args=(i,)) for i in range(9)]
@@ -849,7 +936,10 @@ def charge() -> None:
         pics.append((*memoire(), len(ffmpegs())))
         time.sleep(1)
     fil.ferme()
-    dit(not erreurs, f"neuf spectateurs, {len(attentes)} segments, erreurs : {erreurs[:5]}")
+    dit(not erreurs and bool(attentes), f"{9 - len(refuses)} spectateurs, {len(attentes)} segments, erreurs : {erreurs[:5]}")
+    for p in refuses:
+        prise = len(convertis) >= CONVERSIONS_MAX or (est_hdr(p) and any(est_hdr(c) for c in convertis))
+        dit(prise, f"{p['chaine']} : refusée, {len(convertis)} conversions en cours" + (", déjà un film HDR" if est_hdr(p) else ""))
     note(f"attente d'un segment : médiane {statistics.median(attentes) * 1000:.0f} ms, pire {max(attentes):.2f} s")
     note(f"pics : application {max(p[0] for p in pics)} Mio, service {max(p[1] for p in pics)} Mio, {max(p[2] for p in pics)} passes")
 
@@ -997,6 +1087,8 @@ def principal() -> int:
             s()
         except Exception as e:  # noqa: BLE001 : un scénario cassé ne doit pas cacher les suivants
             dit(False, f"{s.__name__} interrompu : {type(e).__name__} {str(e)[:300]}")
+            # Ses séances encore ouvertes fausseraient les suivants. Sans nouvelles, elles s'éteignent en une minute.
+            attend_sans_ffmpeg(75)
     subprocess.run(["rm", "-rf", str(tampon)], check=False)
     print(f"{rates} raté(s)" if rates else "Tout est bon.")
     return 1 if rates else 0

@@ -1,4 +1,4 @@
-/// Des bibliothèques de Jellyfin aux fiches qu'on garde. Les règles des chaînes, elles, sont dans le
+/// Des bibliothèques de Jellyfin aux fiches qu'on garde. Les règles des catégories, elles, sont dans le
 /// paquet `jellyfin`.
 namespace antenne
 
@@ -125,18 +125,18 @@ pub fn composer(regle: Regle, lus: [jellyfin.Element], episodes_lus: [jellyfin.E
 }
 
 /// Lit une bibliothèque chez Jellyfin. Une requête à la fois, par pages : quelques secondes pour le tout.
-pub fn lire_bibliotheque(a: Acces, d: Definition) -> Lecture needs { http.Client } fails { Panne } {
-    let b = a.bibliotheque(d.id)?
-    match d.regle {
-        .Unitaires => composer(d.regle, a.lister(b, "Movie", "")?, []),
+pub fn lire_bibliotheque(a: Acces, c: Categorie) -> Lecture needs { http.Client } fails { Panne } {
+    let b = a.bibliotheque(c.id)?
+    match c.regle {
+        .Unitaires => composer(c.regle, a.lister(b, "Movie", "")?, []),
         // Les hors-séries et la saison 1 suffisent à trouver par où commencer.
         .PremierEpisode => {
             let series = a.lister(b, "Series", "")?
             let episodes = a.lister(b, "Episode", "&ParentIndexNumber=0")?
             for e in a.lister(b, "Episode", "&ParentIndexNumber=1")? { episodes.push(e.clone()) }
-            composer(d.regle, series, episodes)
+            composer(c.regle, series, episodes)
         },
-        .TousLesEpisodes => composer(d.regle, a.lister(b, "Series", "")?, a.lister(b, "Episode", "")?),
+        .TousLesEpisodes => composer(c.regle, a.lister(b, "Series", "")?, a.lister(b, "Episode", "")?),
     }
 }
 

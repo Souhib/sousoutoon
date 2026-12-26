@@ -51,7 +51,7 @@ priv fn passer_en_revue(sel: str, l: Lieux, mut e: Echecs)
                 if !Atelier.monte(l) { return }
                 // Il répond, c'est donc ce fichier ou son dossier qui se ferme. Les autres n'y sont pour rien.
                 if e.noter("ferme:${f.item}", depot.maintenant_ms()) == 1 {
-                    dire("suivi : ${f.chaine}, « ${f.nom} » ne se laisse pas regarder ($kind), on passe aux suivants")
+                    dire("suivi : ${f.categorie}, « ${f.nom} » ne se laisse pas regarder ($kind), on passe aux suivants")
                 }
                 continue
             },
@@ -66,7 +66,7 @@ priv fn passer_en_revue(sel: str, l: Lieux, mut e: Echecs)
         depot.renouveler(f.item, vue)?
         e.oublier("pistes:${f.item}")
         std.sys.Fs.remove_tree("${l.cache}/prep/${nom_cache(sel, "prep:${f.item}")}") ?? ()
-        dire("fichier remplacé : ${f.chaine}, « ${f.nom} », tout est à relire")
+        dire("fichier remplacé : ${f.categorie}, « ${f.nom} », tout est à relire")
         Etat.demander_grille()
     }
 }

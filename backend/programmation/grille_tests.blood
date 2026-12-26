@@ -2,19 +2,24 @@ namespace programmation
 
 const T0: i64 = 1_798_000_000_000
 
-priv fn min_ms(n: u64) -> i64 { n.to_i64() * 60_000 }
+/// Une chaîne seule. Ce qui tient à la paire est dans `paire_tests.blood`.
+priv fn planifier_seule(j: [Programme], c: Catalogue, graine: u64, pol: Politique, t: i64) -> Plan fails { Refus } {
+    planifier([Chaine { graine, journal: [p.clone() for p in j] }], c, pol, t)?[0].clone()
+}
+
+fn min_ms(n: u64) -> i64 { n.to_i64() * 60_000 }
 
 /// `n` titres de `e` épisodes chacun, de 20 à 59 minutes.
-priv fn titres(n: u64, e: u64) -> Vec<Titre> {
+fn titres(n: u64, e: u64) -> Vec<Titre> {
     [titre_essai(i, e) for i in 0..n]
 }
 
-priv fn titre_essai(i: u64, e: u64) -> Titre {
+fn titre_essai(i: u64, e: u64) -> Titre {
     Titre { id: "t$i", diffusables: [Diffusable { id: "t$i-e$k", duree_ms: min_ms(20 + (i * 7 + k * 3) % 40) } for k in 0..e] }
 }
 
 /// Le premier défaut de la grille, ou `.None`. C'est la définition de « bonne grille ».
-priv fn defaut(j: [Programme], c: Catalogue, pol: Politique, t: i64) -> Option<str> {
+fn defaut(j: [Programme], c: Catalogue, pol: Politique, t: i64) -> Option<str> {
     let .Some(i) = a_l_antenne(j, t) else { return .Some("rien à l'antenne") }
     for k in 1..j.len() {
         if j[k].seq != j[k - 1].seq + 1 { return .Some("rangs non consécutifs en $k") }
@@ -32,25 +37,25 @@ priv fn defaut(j: [Programme], c: Catalogue, pol: Politique, t: i64) -> Option<s
 test "chaîne neuve : on part de maintenant, avec 12 h et 10 programmes d'avance" {
     let c = Catalogue.nouveau(titres(30, 1))
     let j: Vec<Programme> = []
-    let p = planifier(j, c, 7, .{}, T0)?
+    let p = planifier_seule(j, c, 7, .{}, T0)?
     assert p.reprise && p.ajouts[0].debut_ms == T0
     p.clone().appliquer(mut j)
     assert defaut(j, c, .{}, T0) == .None
-    assert planifier(j, c, 7, .{}, T0)?.est_vide()
+    assert planifier_seule(j, c, 7, .{}, T0)?.est_vide()
 }
 
 test "le minimum de programmes compte quand ils sont longs" {
     let films = [Titre { id: "f$i", diffusables: [Diffusable { id: "f$i", duree_ms: min_ms(180) }] } for i in 0..20u64]
     let c = Catalogue.nouveau(films)
     let j: Vec<Programme> = []
-    planifier(j, c, 7, .{}, T0)?.appliquer(mut j)
+    planifier_seule(j, c, 7, .{}, T0)?.appliquer(mut j)
     assert j.len() == 11
 }
 
 test "bornes : le début est à l'antenne, la fin est déjà au suivant" {
     let c = Catalogue.nouveau(titres(5, 1))
     let j: Vec<Programme> = []
-    planifier(j, c, 7, .{}, T0)?.appliquer(mut j)
+    planifier_seule(j, c, 7, .{}, T0)?.appliquer(mut j)
     assert a_l_antenne(j, T0) == .Some(0)
     assert a_l_antenne(j, T0 - 1) == .None
     assert a_l_antenne(j, j[0].fin_ms - 1) == .Some(0)
@@ -61,10 +66,10 @@ test "bornes : le début est à l'antenne, la fin est déjà au suivant" {
 test "panne de cinq jours : reprise immédiate, sans rafale, dans le même cycle" {
     let c = Catalogue.nouveau(titres(200, 1))
     let j: Vec<Programme> = []
-    planifier(j, c, 7, .{}, T0)?.appliquer(mut j)
+    planifier_seule(j, c, 7, .{}, T0)?.appliquer(mut j)
     let avant = j.len()
     let retour = T0 + 5 * 24 * HEURE_MS
-    let p = planifier(j, c, 7, .{}, retour)?
+    let p = planifier_seule(j, c, 7, .{}, retour)?
     assert p.reprise && p.effacer_depuis is .None
     assert p.ajouts[0].debut_ms == retour
     assert p.ajouts.len() < 40
@@ -78,18 +83,18 @@ test "panne de cinq jours : reprise immédiate, sans rafale, dans le même cycle
 test "horloge qui recule de deux heures : rien ne change" {
     let c = Catalogue.nouveau(titres(50, 1))
     let j: Vec<Programme> = []
-    planifier(j, c, 7, .{}, T0)?.appliquer(mut j)
-    planifier(j, c, 7, .{}, T0 + 6 * HEURE_MS)?.appliquer(mut j)
-    assert planifier(j, c, 7, .{}, T0 + 4 * HEURE_MS)?.est_vide()
+    planifier_seule(j, c, 7, .{}, T0)?.appliquer(mut j)
+    planifier_seule(j, c, 7, .{}, T0 + 6 * HEURE_MS)?.appliquer(mut j)
+    assert planifier_seule(j, c, 7, .{}, T0 + 4 * HEURE_MS)?.est_vide()
 }
 
 test "horloge partie en 2036 puis corrigée : la chaîne repart d'elle-même" {
     let c = Catalogue.nouveau(titres(50, 1))
     let j: Vec<Programme> = []
-    planifier(j, c, 7, .{}, T0)?.appliquer(mut j)
-    planifier(j, c, 7, .{}, T0 + 10 * 365 * 24 * HEURE_MS)?.appliquer(mut j)
+    planifier_seule(j, c, 7, .{}, T0)?.appliquer(mut j)
+    planifier_seule(j, c, 7, .{}, T0 + 10 * 365 * 24 * HEURE_MS)?.appliquer(mut j)
     let t = T0 + 48 * HEURE_MS
-    let p = planifier(j, c, 7, .{}, t)?
+    let p = planifier_seule(j, c, 7, .{}, t)?
     assert p.reprise && p.effacer_depuis is .Some(_)
     p.appliquer(mut j)
     assert defaut(j, c, .{}, t) == .None
@@ -98,15 +103,15 @@ test "horloge partie en 2036 puis corrigée : la chaîne repart d'elle-même" {
 test "horloge en 1970 : refus, la grille n'est pas touchée" {
     let c = Catalogue.nouveau(titres(5, 1))
     let j: Vec<Programme> = []
-    assert (try planifier(j, c, 7, .{}, 12_345)) == Result.Err(Refus.HorlogeFausse)
+    assert (try planifier_seule(j, c, 7, .{}, 12_345)) == Result.Err(Refus.HorlogeFausse)
 }
 
 test "Jellyfin muet : refus, la grille n'est pas touchée" {
     let c = Catalogue.nouveau(titres(5, 1))
     let j: Vec<Programme> = []
-    planifier(j, c, 7, .{}, T0)?.appliquer(mut j)
+    planifier_seule(j, c, 7, .{}, T0)?.appliquer(mut j)
     let vide = Catalogue.nouveau([])
-    assert (try planifier(j, vide, 7, .{}, T0)) == Result.Err(Refus.CatalogueVide)
+    assert (try planifier_seule(j, vide, 7, .{}, T0)) == Result.Err(Refus.CatalogueVide)
 }
 
 test "durées aberrantes, doublons et titres vides sont écartés" {
@@ -122,12 +127,12 @@ test "durées aberrantes, doublons et titres vides sont écartés" {
 test "titre retiré pendant sa diffusion : coupé, le suivant enchaîne" {
     let tous = titres(20, 1)
     let j: Vec<Programme> = []
-    planifier(j, Catalogue.nouveau(tous), 7, .{}, T0)?.appliquer(mut j)
+    planifier_seule(j, Catalogue.nouveau(tous), 7, .{}, T0)?.appliquer(mut j)
     let t = T0 + 5 * 60_000
     let parti = j[0].titre.clone()
     let restants: Vec<Titre> = [x.clone() for x in tous if x.id != parti]
     let reste = Catalogue.nouveau(restants)
-    let p = planifier(j, reste, 7, .{}, t)?
+    let p = planifier_seule(j, reste, 7, .{}, t)?
     assert p.couper_a == .Some(t)
     p.appliquer(mut j)
     assert j[0].fin_ms == t && j[1].debut_ms == t
@@ -137,13 +142,13 @@ test "titre retiré pendant sa diffusion : coupé, le suivant enchaîne" {
 test "un programme en cours qui n'est plus à tirer va au bout si son fichier se lit encore" {
     let tous = titres(20, 1)
     let j: Vec<Programme> = []
-    planifier(j, Catalogue.nouveau(tous), 7, .{}, T0)?.appliquer(mut j)
+    planifier_seule(j, Catalogue.nouveau(tous), 7, .{}, T0)?.appliquer(mut j)
     let t = T0 + 5 * 60_000
     let avant = j.clone()
     let restants: Vec<Titre> = [x.clone() for x in tous if x.id != j[0].titre]
     let reste = Catalogue.nouveau(restants)
     reste.laisser_finir(j[0].item)
-    let p = planifier(j, reste, 7, .{}, t)?
+    let p = planifier_seule(j, reste, 7, .{}, t)?
     assert p.couper_a is .None && p.effacer_depuis is .None
     p.appliquer(mut j)
     assert j[0..avant.len()] == avant[0..avant.len()]
@@ -151,7 +156,7 @@ test "un programme en cours qui n'est plus à tirer va au bout si son fichier se
     let sans_le_suivant: Vec<Titre> = [x.clone() for x in tous if x.id != j[1].titre]
     let autre = Catalogue.nouveau(sans_le_suivant)
     autre.laisser_finir(j[1].item)
-    assert planifier(j, autre, 7, .{}, t)?.effacer_depuis == .Some(1)
+    assert planifier_seule(j, autre, 7, .{}, t)?.effacer_depuis == .Some(1)
 }
 
 test "dessins animés : aucun épisode ne revient avant que tous ceux du titre soient passés" {
@@ -159,7 +164,7 @@ test "dessins animés : aucun épisode ne revient avant que tous ceux du titre s
     let j: Vec<Programme> = []
     let t = T0
     for _k in 0..60u64 {
-        planifier(j, c, 3, .{}, t)?.appliquer(mut j)
+        planifier_seule(j, c, 3, .{}, t)?.appliquer(mut j)
         t += 6 * HEURE_MS
     }
     let vus: Map<str, u64> = Map.new()
@@ -200,13 +205,13 @@ test "propriété : la grille reste bonne quoi qu'il arrive" {
             }
             let liste: Vec<Titre> = [titre_essai(i, eps) for i in presents]
             let c = Catalogue.nouveau(liste)
-            match (try planifier(j, c, graine, .{}, maintenant)) {
+            match (try planifier_seule(j, c, graine, .{}, maintenant)) {
                 .Ok(p) => p.clone().appliquer(mut j),
                 .Err(_) => ok = false,
             }
             if defaut(j, c, .{}, maintenant) is .Some(d) { t.show("défaut", d); ok = false }
             // Idempotence : un second passage au même instant ne change rien.
-            match (try planifier(j, c, graine, .{}, maintenant)) {
+            match (try planifier_seule(j, c, graine, .{}, maintenant)) {
                 .Ok(p) => if !p.est_vide() { t.show("second passage", p); ok = false },
                 .Err(_) => ok = false,
             }
@@ -229,7 +234,7 @@ test "propriété : cycles respectés malgré les ajouts et les retraits" {
             if t.pick(4) == 0 && presents.len() > 2 { let _ = presents.remove(t.pick(presents.len())) ?? 0 }
             let liste: Vec<Titre> = [titre_essai(i, 1) for i in presents]
             let c = Catalogue.nouveau(liste)
-            if (try planifier(j, c, graine, .{}, maintenant)) is .Ok(p) { p.clone().appliquer(mut j) }
+            if (try planifier_seule(j, c, graine, .{}, maintenant)) is .Ok(p) { p.clone().appliquer(mut j) }
         }
         let vus: Set<str> = Set.new()
         let ok = true
@@ -252,14 +257,14 @@ test "propriété : l'heure des passages ne change pas la grille" {
         let b: Vec<Programme> = []
         let ta = T0
         let fin = T0 + 40 * HEURE_MS
-        if (try planifier(a, c, graine, .{}, T0)) is .Ok(p) { p.clone().appliquer(mut a) }
+        if (try planifier_seule(a, c, graine, .{}, T0)) is .Ok(p) { p.clone().appliquer(mut a) }
         while ta < fin {
             ta = std.num.min<i64>(fin, ta + t.int_span(1, 11 * HEURE_MS))
-            if (try planifier(a, c, graine, .{}, ta)) is .Ok(p) { p.clone().appliquer(mut a) }
+            if (try planifier_seule(a, c, graine, .{}, ta)) is .Ok(p) { p.clone().appliquer(mut a) }
         }
         let tb = T0
         while tb <= fin {
-            if (try planifier(b, c, graine, .{}, tb)) is .Ok(p) { p.clone().appliquer(mut b) }
+            if (try planifier_seule(b, c, graine, .{}, tb)) is .Ok(p) { p.clone().appliquer(mut b) }
             tb += HEURE_MS
         }
         let n = std.num.min<u64>(a.len(), b.len())
@@ -276,5 +281,5 @@ test "l'ordre des réponses de Jellyfin ne change pas la grille" {
         b.push(move t)
     }
     let j: Vec<Programme> = []
-    assert planifier(j, Catalogue.nouveau(a), 9, .{}, T0)? == planifier(j, Catalogue.nouveau(b), 9, .{}, T0)?
+    assert planifier_seule(j, Catalogue.nouveau(a), 9, .{}, T0)? == planifier_seule(j, Catalogue.nouveau(b), 9, .{}, T0)?
 }

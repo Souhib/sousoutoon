@@ -6,14 +6,14 @@ priv const PROLOGUE: str = "{\"Id\":\"e1\",\"Name\":\"La Veille\",\"SeriesId\":\
 priv const EPISODE_3: str = "{\"Id\":\"s3\",\"Name\":\"Le Cryptogramme rouge\",\"SeriesId\":\"lv\",\"ParentIndexNumber\":1,\"IndexNumber\":3,\"RunTimeTicks\":36000000000,\"PremiereDate\":\"2020-03-19T23:00:00.0000000Z\",\"Path\":\"/media/series/Les Vampires/S01E03.mkv\"}"
 priv const EPISODE_1: str = "{\"Id\":\"s1\",\"Name\":\"La Bague qui tue\",\"SeriesId\":\"lv\",\"ParentIndexNumber\":1,\"IndexNumber\":1,\"RunTimeTicks\":36000000000,\"PremiereDate\":\"2020-03-05T23:00:00.0000000Z\",\"Path\":\"/media/series/Les Vampires/S01E01.mkv\"}"
 
-priv fn repondre_jellyfin(d: Definition, genre: str, filtre: str, elements: Vec<str>) needs { http.ClientStubCtrl } {
-    let adresse = "/Items?ParentId=bib-${d.id}&IncludeItemTypes=$genre&Recursive=true&SortBy=SortName&EnableUserData=false&Fields=$CHAMPS&StartIndex=0&Limit=500$filtre"
+priv fn repondre_jellyfin(c: Categorie, genre: str, filtre: str, elements: Vec<str>) needs { http.ClientStubCtrl } {
+    let adresse = "/Items?ParentId=bib-${c.id}&IncludeItemTypes=$genre&Recursive=true&SortBy=SortName&EnableUserData=false&Fields=$CHAMPS&StartIndex=0&Limit=500$filtre"
     http.ClientStubCtrl.on(.Get, http.StubMatch.Target { target: adresse }, 200u16, "{\"TotalRecordCount\":${elements.len()},\"Items\":[${std.text.join(elements, ",")}]}")
 }
 
 /// Une chaîne Séries qui n'a que « Les Vampires (1915) ». Le reste de Jellyfin est vide.
 priv fn jellyfin_donne(hors_series: Vec<str>, saison_1: Vec<str>) needs { http.ClientStubCtrl } {
-    let d = definitions()[0].clone()
+    let d = categories()[0].clone()
     http.ClientStubCtrl.clear_routes()
     repondre_jellyfin(d, "Series", "", ["{\"Id\":\"lv\",\"Name\":\"Les Vampires (1915)\",\"Path\":\"/media/series/Les Vampires\"}"])
     repondre_jellyfin(d, "Episode", "&ParentIndexNumber=0", hors_series)
@@ -86,16 +86,45 @@ test "un hors-série que l'épisode 1 remplace va au bout, sauf si son fichier e
     }
 }
 
+test "un film que Jellyfin perd de vue va au bout sur la seconde chaîne aussi, tant que son fichier est là" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None, Carnet.EnMemoire,
+    } {
+        provide { Etat.EnMemoire(0) } {
+            let ids = ["a", "b", "c", "d"]
+            poser_les_fichiers(ids)?
+            allumer(ids)?
+            let sel = depot.secret("noms")?
+            // Il ne passe que sur la seconde : la première ne peut pas le protéger.
+            let p = en_cours("films-2")?
+            let parti = p.brut.item
+            assert en_cours("films")?.brut.item != parti
+            avancer_l_horloge(600)
+            let titres = [titre_de(i) for i in ids if i != parti]
+            let fiches = [film(i) for i in ids if i != parti]
+            depot.enregistrer("films", titres, fiches)?
+            assert tour_grille(sel, lieux_d_essai())
+            let suite = Etat.passages("films-2")
+            assert suite[0].brut.item == parti && suite[0].vu.fin_ms == p.vu.fin_ms
+            for i in 1..suite.len() { assert suite[i].brut.item != parti }
+
+            std.sys.Fs.remove("/n/Films/$parti.mkv")?
+            avancer_l_horloge(60)
+            assert tour_grille(sel, lieux_d_essai()) && en_cours("films-2")?.brut.item != parti
+        }
+    }
+}
+
 /// Une bibliothèque de films, tous de la même durée.
 priv fn jellyfin_a_des_films(n: u64, ticks: i64) needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.clear_routes()
-    repondre_jellyfin(definitions()[3].clone(), "Movie", "", [
+    repondre_jellyfin(categories()[3].clone(), "Movie", "", [
         "{\"Id\":\"f$i\",\"Name\":\"Film $i\",\"RunTimeTicks\":$ticks,\"Path\":\"/media/films/f$i.mkv\"}" for i in 0..n
     ])
     http.ClientStubCtrl.on_get("/Items", 200u16, "{\"TotalRecordCount\":0,\"Items\":[]}")
 }
 
-/// Lit le catalogue, puis laisse passer un quart d'heure. Rend le nombre de films que la chaîne peut diffuser.
+/// Lit le catalogue, puis laisse passer un quart d'heure. Rend le nombre de films qu'on peut diffuser.
 priv fn relire(mut releve: Releve) -> u64 needs {
     Carnet, http.Client, sql.Db, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Stdio,
 } fails { sql.Error } {
@@ -142,7 +171,7 @@ test "catalogue : des séries qui ont toutes perdu leurs épisodes sont une gros
         provide { Etat.EnMemoire(0) } {
             allumer([])?
             let releve = Releve.vierge()
-            let d = definitions()[0].clone()
+            let d = categories()[0].clone()
             for (lus, gardes) in [(40u64, 40u64), (2, 40), (0, 40), (39, 39)] {
                 http.ClientStubCtrl.clear_routes()
                 repondre_jellyfin(d, "Series", "", ["{\"Id\":\"s$i\",\"Name\":\"S$i\",\"Path\":\"/media/series/S$i\"}" for i in 0..40])
@@ -181,7 +210,7 @@ test "catalogue : une grosse perte n'est crue qu'après six heures, et rien ne s
     } {
         provide { Etat.EnMemoire(0) } {
             allumer(["a", "b", "c"])?
-            let films = definitions()[3].clone()
+            let films = categories()[3].clone()
             let releve = Releve.vierge()
             repondre_jellyfin(films, "Movie", "", ["{\"Id\":\"a\",\"Name\":\"Film a\",\"RunTimeTicks\":54000000000,\"Path\":\"/media/films/a.mkv\"}"])
             http.ClientStubCtrl.on_get("/Items", 200u16, "{\"TotalRecordCount\":0,\"Items\":[]}")

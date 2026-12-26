@@ -6,16 +6,16 @@ namespace antenne
 priv const PAR_PAGE: u64 = 500
 priv const CHAMPS: str = "Path,ProviderIds,Overview,Genres,OriginalTitle"
 
-/// Où joindre Jellyfin, avec quelle clé, et où chaque chaîne y puise. Pas de `Show` : la clé ne doit jamais finir dans un journal.
+/// Où joindre Jellyfin, avec quelle clé, et quelle bibliothèque y lire pour chaque catégorie. Pas de `Show` : la clé ne doit jamais finir dans un journal.
 pub struct Acces { priv base: str, priv cle: str, priv bibliotheques: Map<str, str> }
 
 pub fn Acces.new(base: str, cle: str, bibliotheques: Map<str, str>) -> Acces {
     Acces { base: base.clone(), cle: cle.clone(), bibliotheques: bibliotheques.clone() }
 }
 
-/// La bibliothèque d'une chaîne. Jamais vide : sans `ParentId`, Jellyfin rendrait tout ce qu'il a.
-pub fn Acces.bibliotheque(a: Acces, chaine: str) -> str fails { Panne } {
-    let .Some(b) = a.bibliotheques.lookup(chaine) else { fail Panne.Illisible { detail: "bibliothèque inconnue" } }
+/// La bibliothèque d'une catégorie. Jamais vide : sans `ParentId`, Jellyfin rendrait tout ce qu'il a.
+pub fn Acces.bibliotheque(a: Acces, categorie: str) -> str fails { Panne } {
+    let .Some(b) = a.bibliotheques.lookup(categorie) else { fail Panne.Illisible { detail: "bibliothèque inconnue" } }
     b
 }
 

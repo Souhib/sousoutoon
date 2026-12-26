@@ -1,119 +1,170 @@
 namespace programmation
 
-priv fn ids(n: u64) -> Vec<str> { ["t$i" for i in 0..n] }
-
-/// Tire et note `n` fois de suite.
-priv fn derouler(mut c: Cycle, catalogue: Vec<str>, n: u64, mut alea: std.rand.Rng) -> Vec<Choix> {
-    let sortis: Vec<Choix> = []
-    for _k in 0..n {
-        if c.tirer(catalogue, mut alea) is .Some(ch) {
-            c.noter(ch.id, ch.cycle)
-            sortis.push(ch.clone())
-        }
-    }
-    sortis
+/// Tire `fois` fois de suite parmi `n` rangs, à la suite de `passages`.
+priv fn derouler(mut passages: Vec<Trace>, n: u64, libres: [bool], fois: u64, mut alea: std.rand.Rng) {
+    for _k in 0..fois { if tirer(passages, passages.len(), n, libres, aucun(n), PARTI, mut alea) is .Some(t) { passages.push(t) } }
 }
 
-test "catalogue vide : rien à tirer, et pas de trap" {
-    let c = Cycle.default()
+priv fn tous(n: u64) -> Vec<bool> { [true for _i in 0..n] }
+priv fn aucun(n: u64) -> Vec<bool> { [false for _i in 0..n] }
+
+test "rien à tirer : ni valeur ni trap" {
     let alea = std.rand.seeded(1)
-    let rien: Vec<str> = []
-    assert c.tirer(rien, mut alea) is .None
+    assert tirer([], 0, 0, [], [], PARTI, mut alea) is .None
+    assert tirer([], 0, 2, [false, false], aucun(2), PARTI, mut alea) is .None
 }
 
 test "un seul titre : il revient à chaque cycle" {
-    let c = Cycle.default()
     let alea = std.rand.seeded(1)
-    let s = derouler(mut c, ids(1), 3, mut alea)
-    assert s.len() == 3 && s[2].cycle == 3 && s[2].id == "t0"
+    let p: Vec<Trace> = []
+    derouler(mut p, 1, tous(1), 3, mut alea)
+    assert p == [Trace { rang: 0, cycle: 1 }, Trace { rang: 0, cycle: 2 }, Trace { rang: 0, cycle: 3 }]
 }
 
-test "chaque cycle passe tous les titres une fois" {
+test "chaque cycle passe tous les titres une fois, à la moitié du catalogue l'un de l'autre au moins" {
     verify.property(seed: 11, trials: 300) { mut t =>
         let n = t.uint_span(1, 40)
         let alea = std.rand.seeded(t.draw<u64>())
-        let c = Cycle.default()
-        let sortis = derouler(mut c, ids(n), n * 4, mut alea)
-        let ok = sortis.len() == n * 4
-        for k in 0..4u64 {
-            let vus: Set<str> = Set.new()
-            for i in 0..n {
-                let ch = sortis[k * n + i]
-                if ch.cycle != k + 1 || !vus.insert(ch.id.clone()) { ok = false }
-            }
-        }
-        ok
-    }
-}
-
-test "deux passages du même titre sont séparés d'au moins la moitié du catalogue" {
-    verify.property(seed: 12, trials: 300) { mut t =>
-        let n = t.uint_span(2, 40)
-        let alea = std.rand.seeded(t.draw<u64>())
-        let c = Cycle.default()
-        let sortis = derouler(mut c, ids(n), n * 5, mut alea)
-        let dernier: Map<str, u64> = Map.new()
-        let ok = true
-        for i in 0..sortis.len() {
-            if dernier.lookup(sortis[i].id) is .Some(j) {
-                if i - j <= n / 2 { ok = false }
-            }
-            dernier.insert(sortis[i].id.clone(), i)
+        let p: Vec<Trace> = []
+        derouler(mut p, n, tous(n), n * 5, mut alea)
+        let ok = p.len() == n * 5
+        let dernier: Map<u64, u64> = Map.new()
+        for i in 0..p.len() {
+            if p[i].cycle != i / n + 1 { ok = false }
+            if dernier.lookup(p[i].rang) is .Some(j) && (p[j].cycle == p[i].cycle || i - j <= n / 2) { ok = false }
+            dernier.insert(p[i].rang, i)
         }
         ok
     }
 }
 
 test "équité : chaque titre sort aussi souvent en premier, et les graines voisines diffèrent" {
-    let catalogue = ids(8)
-    let sorties: Map<str, u64> = Map.new()
+    let sorties: Vec<u64> = [0 for _i in 0..8u64]
     for graine in 0..8000u64 {
         let alea = std.rand.seeded(std.rand.splitmix_word(graine, 0))
-        let c = Cycle.default()
-        let .Some(ch) = c.tirer(catalogue, mut alea) else { assert false; return }
-        sorties.update_or_insert(ch.id.clone(), { => 1u64 }, { mut n => n += 1 })
+        let .Some(t) = tirer([], 0, 8, tous(8), aucun(8), PARTI, mut alea) else { assert false; return }
+        sorties[t.rang] += 1
     }
     // 1000 attendus, écart-type 30 : cinq écarts-types de marge.
-    for id in catalogue {
-        let n = sorties.get(id)?
-        assert n > 850 && n < 1150
+    for n in sorties { assert n > 850 && n < 1150 }
+}
+
+test "un titre ajouté passe dans le cycle en cours" {
+    let alea = std.rand.seeded(5)
+    let p: Vec<Trace> = []
+    derouler(mut p, 10, tous(10), 9, mut alea)
+    // Le rang 10 vient d'arriver : il reste donc lui et le dixième, puis le cycle suivant commence.
+    derouler(mut p, 11, tous(11), 2, mut alea)
+    assert p[9..11].any({ t => t.rang == 10 }) && p.all({ t => t.cycle == 1 })
+    derouler(mut p, 11, tous(11), 1, mut alea)
+    assert p[11].cycle == 2
+}
+
+test "ce qui a quitté le catalogue compte dans l'écart, sans jamais ressortir" {
+    let alea = std.rand.seeded(5)
+    let un = Trace { rang: 0, cycle: 1 }
+    let parti = Trace { rang: PARTI, cycle: 1 }
+    // Quatre titres, donc deux autres au moins entre deux passages : le parti et le rang 1 y suffisent.
+    let p = [un, parti, Trace { rang: 1, cycle: 1 }, Trace { rang: 2, cycle: 1 }, Trace { rang: 3, cycle: 1 }]
+    assert tirer(p[0..3], 3, 4, [true, true, false, false], aucun(4), PARTI, mut alea) == .Some(Trace { rang: 0, cycle: 2 })
+}
+
+test "un titre réservé à l'autre chaîne ne sort que si aucun autre n'est à l'écart voulu" {
+    let reserves: Vec<bool> = [r < 6 for r in 0..8u64]
+    let parti = Trace { rang: PARTI, cycle: 1 }
+    let un = Trace { rang: 6, cycle: 1 }
+    let deux = Trace { rang: 7, cycle: 1 }
+    for graine in 0..200u64 {
+        let alea = std.rand.seeded(graine)
+        let .Some(t) = tirer([], 0, 8, tous(8), reserves, PARTI, mut alea) else { assert false; return }
+        assert t.rang >= 6 && t.cycle == 1
+        // Les deux autres sont déjà passés : on change de cycle plutôt que de reprendre un titre réservé.
+        let .Some(u) = tirer([un, deux, parti, parti, parti, parti], 6, 8, tous(8), reserves, PARTI, mut alea) else { assert false; return }
+        assert u.rang >= 6 && u.cycle == 2
+        // Ils viennent de passer : l'écart compte plus que la réserve.
+        let .Some(v) = tirer([un, deux], 2, 8, tous(8), reserves, PARTI, mut alea) else { assert false; return }
+        assert v.rang < 6 && v.cycle == 1
     }
 }
 
-test "un titre ajouté passe dans le cycle en cours, un titre retiré n'y passe plus" {
-    let alea = std.rand.seeded(5)
-    let c = Cycle.default()
-    let debut = derouler(mut c, ids(10), 6, mut alea)
-    assert debut.len() == 6 && c.numero == 1
-    // t0..t9 moins un titre pas encore passé, plus un nouveau.
-    let retire = ""
-    for id in ids(10) { if !c.vus.contains(id) { retire = id.clone() } }
-    let apres: Vec<str> = [id.clone() for id in ids(10) if id != retire]
-    apres.push("nouveau")
-    let suite = derouler(mut c, apres, 4, mut alea)
-    let noms: Vec<str> = [x.id.clone() for x in suite]
-    assert noms.contains("nouveau") && !noms.contains(retire)
-    assert suite.all({ x => x.cycle == 1 })
-    let .Some(suivant) = c.tirer(apres, mut alea) else { assert false; return }
-    assert suivant.cycle == 2
+/// Entre des passages déjà prévus : c'est la place d'une chaîne qui naît ou qui se refait au milieu de l'autre.
+test "un titre prévu plus loin est déjà passé dans ce cycle, et l'écart vaut des deux côtés" {
+    for graine in 0..200u64 {
+        let alea = std.rand.seeded(graine)
+        let prevus: Vec<Trace> = [Trace { rang: r, cycle: 1 } for r in 0..6u64]
+        // Au milieu, il reste à ce cycle les rangs 6 et 7.
+        let .Some(t) = tirer(prevus, 3, 8, tous(8), aucun(8), PARTI, mut alea) else { assert false; return }
+        assert t.rang >= 6 && t.cycle == 1
+        // Sans eux, on entame le cycle suivant avec le plus loin de ses deux voisinages : le premier ou le dernier.
+        let .Some(u) = tirer(prevus, 3, 6, tous(6), aucun(6), PARTI, mut alea) else { assert false; return }
+        assert (u.rang == 0 || u.rang == 5) && u.cycle == 2
+    }
 }
 
-test "un titre qui disparaît puis revient ne repasse pas dans le même cycle" {
+/// Combien de passages séparent `rang` de `place`, au plus la moitié de `n`.
+priv fn distance(p: [Trace], place: u64, n: u64, rang: u64) -> u64 {
+    let d = n / 2
+    for k in 0..p.len() { if p[k].rang == rang { d = std.num.min(d, if k < place { place - 1 - k } else { k - place }) } }
+    d
+}
+
+/// N'importe quelle suite, même impossible : ce qui sort est ce qu'on trouverait en essayant tout à la main.
+test "propriété : au plus près de l'écart voulu, dans le premier cycle qui le permet" {
+    verify.property(seed: 13, trials: 3000) { mut t =>
+        let n = t.uint_span(1, 12)
+        let p: Vec<Trace> = [Trace { rang: if t.pick(10) == 0 { PARTI } else { t.pick(n) }, cycle: t.uint_span(1, 4) } for _i in 0..t.pick(30)]
+        let place = t.uint_span(0, p.len())
+        let libres: Vec<bool> = [t.pick(4) != 0 for _i in 0..n]
+        let reserves: Vec<bool> = [t.pick(3) == 0 for _i in 0..n]
+        let alea = std.rand.seeded(t.draw<u64>())
+        // Un rang, ou aucun.
+        let precedent = t.pick(n + 1)
+        let .Some(x) = tirer(p, place, n, libres, reserves, precedent, mut alea) else { return !libres.contains(true) }
+        let en_cours: u64 = 1
+        for y in p[0..place] { en_cours = std.num.max(en_cours, y.cycle) }
+        if !libres[x.rang] || p.contains(x) || x.cycle < en_cours { return false }
+        // Un seul titre non réservé qui convienne, et les réservés ne comptent plus.
+        let autre = false
+        for r in 0..n { if libres[r] && !reserves[r] && r != precedent && distance(p, place, n, r) == n / 2 { autre = true } }
+        if autre && reserves[x.rang] { return false }
+        for r in 0..n {
+            if !libres[r] || r == precedent || (autre && reserves[r]) { continue }
+            if x.rang == precedent && distance(p, place, n, r) == distance(p, place, n, precedent) { return false }
+            if distance(p, place, n, r) > distance(p, place, n, x.rang) { return false }
+            for cycle in en_cours..x.cycle { if distance(p, place, n, r) == n / 2 && !p.contains(Trace { rang: r, cycle }) { return false } }
+        }
+        true
+    }
+}
+
+test "ce qui vient de finir sur la chaîne ne revient que faute d'autre" {
+    for graine in 0..50u64 {
+        let alea = std.rand.seeded(graine)
+        // Pendant le rang 0, l'autre chaîne a passé tout le reste : l'écart ne le retient plus.
+        let p: Vec<Trace> = [Trace { rang: r, cycle: 1 } for r in 0..4u64]
+        assert tirer(p, 4, 4, tous(4), aucun(4), 0, mut alea) == .Some(Trace { rang: 1, cycle: 2 })
+        // Même s'il est le dernier à passer dans ce cycle : il saute un tour.
+        p.push(Trace { rang: 1, cycle: 2 })
+        p.push(Trace { rang: 2, cycle: 2 })
+        p.push(Trace { rang: 3, cycle: 2 })
+        assert tirer(p, 7, 4, tous(4), aucun(4), 0, mut alea) == .Some(Trace { rang: 1, cycle: 3 })
+        assert tirer(p, 7, 4, [true, false, false, true], aucun(4), 0, mut alea) == .Some(Trace { rang: 0, cycle: 2 })
+    }
+}
+
+test "le cycle en cours est le plus avancé de ceux qui ont commencé" {
     let alea = std.rand.seeded(5)
-    let c = Cycle.default()
-    let premier = derouler(mut c, ids(10), 1, mut alea)[0].id.clone()
-    let sans: Vec<str> = [id.clone() for id in ids(10) if id != premier]
-    let _ = derouler(mut c, sans, 3, mut alea)
-    for x in derouler(mut c, ids(10), 6, mut alea) { assert x.id != premier && x.cycle == 1 }
+    let p = [Trace { rang: 0, cycle: 4 }, Trace { rang: 1, cycle: 5 }, Trace { rang: 2, cycle: 4 }]
+    let .Some(t) = tirer(p, 3, 20, tous(20), aucun(20), PARTI, mut alea) else { assert false; return }
+    assert t.cycle == 5
 }
 
 test "équité : les 24 ordres de 4 titres sortent aussi souvent" {
     let quatre: Vec<Titre> = [Titre { id: "$i", diffusables: [Diffusable { id: "e$i", duree_ms: 3_600_000 }] } for i in 0..4u64]
     let c = Catalogue.nouveau(quatre)
     let ordres: Map<str, u64> = Map.new()
-    let rien: Vec<Programme> = []
     for graine in 0..12_000u64 {
-        let p = planifier(rien, c, graine, .{ horizon_ms: 0, minimum: 3 }, HORLOGE_MIN_MS)?
+        let p = planifier([Chaine { graine, journal: [] }], c, .{ horizon_ms: 0, minimum: 3 }, HORLOGE_MIN_MS)?[0].clone()
         let ordre = ""
         for a in p.ajouts { ordre.push(a.titre) }
         ordres.update_or_insert(ordre, { => 1u64 }, { mut n => n += 1 })

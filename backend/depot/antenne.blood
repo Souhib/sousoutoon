@@ -34,19 +34,24 @@ pub fn lire_journal(chaine: str) -> Vec<programmation.Programme> needs { sql.Db 
     journal
 }
 
-/// Écrit un plan en une seule transaction : tout ou rien. Si un autre processus a écrit entre-temps,
-/// la clé primaire refuse et rien n'est changé ; le prochain passage relira.
-pub fn ecrire_plan(chaine: str, p: programmation.Plan) needs { sql.Db } fails { sql.Error } {
-    if p.est_vide() { return }
+/// Écrit un plan par chaîne, en une seule transaction : tout ou rien. Chacun n'est bon qu'avec les autres : seul, il pourrait mettre
+/// le même titre sur deux chaînes à la fois. Si un autre processus a écrit entre-temps, la clé primaire refuse et rien n'est
+/// changé ; le prochain passage relira.
+pub fn ecrire_plans(chaines: [str], plans: [programmation.Plan]) needs { sql.Db } fails { sql.Error } {
+    if plans.all({ p => p.est_vide() }) { return }
     sql.tx_write { mut tx =>
-        if p.effacer_depuis is .Some(seq) {
-            tx.exec(sql"DELETE FROM programmes WHERE chaine = $chaine AND seq >= $seq")?
-        }
-        if p.couper_a is .Some(fin) {
-            tx.exec(sql"UPDATE programmes SET fin_ms = $fin WHERE chaine = $chaine AND seq = (SELECT max(seq) FROM programmes WHERE chaine = $chaine)")?
-        }
-        for a in p.ajouts {
-            tx.exec(sql"INSERT INTO programmes(chaine, seq, debut_ms, fin_ms, titre, item, cycle, cycle_item) VALUES($chaine, ${a.seq}, ${a.debut_ms}, ${a.fin_ms}, ${a.titre}, ${a.item}, ${a.cycle}, ${a.cycle_item})")?
+        for i in 0..plans.len() {
+            let chaine = chaines[i]
+            let p = plans[i]
+            if p.effacer_depuis is .Some(seq) {
+                tx.exec(sql"DELETE FROM programmes WHERE chaine = $chaine AND seq >= $seq")?
+            }
+            if p.couper_a is .Some(fin) {
+                tx.exec(sql"UPDATE programmes SET fin_ms = $fin WHERE chaine = $chaine AND seq = (SELECT max(seq) FROM programmes WHERE chaine = $chaine)")?
+            }
+            for a in p.ajouts {
+                tx.exec(sql"INSERT INTO programmes(chaine, seq, debut_ms, fin_ms, titre, item, cycle, cycle_item) VALUES($chaine, ${a.seq}, ${a.debut_ms}, ${a.fin_ms}, ${a.titre}, ${a.item}, ${a.cycle}, ${a.cycle_item})")?
+            }
         }
     }?
 }
@@ -54,12 +59,14 @@ pub fn ecrire_plan(chaine: str, p: programmation.Plan) needs { sql.Db } fails { 
 /// L'heure de la machine, en millisecondes UTC. Seul endroit qui lit l'horloge.
 pub fn maintenant_ms() -> i64 needs { std.sys.Clock } { std.i64.div_floor(std.sys.Clock.wall().ns, 1_000_000) }
 
-/// Un passage d'entretien, à appeler toutes les minutes : relit, prévoit, écrit.
+/// Un passage d'entretien, à appeler toutes les minutes : relit, prévoit, écrit. `chaines` : toutes celles qui puisent dans ce
+/// catalogue. Rend un plan par chaîne.
 pub fn entretenir(
-    chaine: str, c: programmation.Catalogue, pol: programmation.Politique,
-) -> programmation.Plan needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno, programmation.Refus } {
-    let g = graine(chaine)?
-    let plan = programmation.planifier(lire_journal(chaine)?, c, g, pol, maintenant_ms())?
-    ecrire_plan(chaine, plan)?
-    plan
+    chaines: [str], c: programmation.Catalogue, pol: programmation.Politique,
+) -> Vec<programmation.Plan> needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error, std.os.Errno, programmation.Refus } {
+    let l: Vec<programmation.Chaine> = []
+    for id in chaines { l.push(programmation.Chaine { graine: graine(id)?, journal: lire_journal(id)? }) }
+    let plans = programmation.planifier(l, c, pol, maintenant_ms())?
+    ecrire_plans(chaines, plans)?
+    plans
 }

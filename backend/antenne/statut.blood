@@ -7,7 +7,7 @@ pub struct Sante { pub ok: bool, pub base: bool, pub grille: bool }
 @derive(std.Json, Eq, Show)
 pub struct StatutChaine {
     pub id: str,
-    /// `null` si la base ne répond pas.
+    /// Ceux de sa catégorie. `null` si la base ne répond pas.
     pub titres: Option<i64>,
     pub a_l_antenne: Option<str>,
     pub prevue_jusqu_a_ms: Option<i64>,
@@ -47,7 +47,7 @@ pub fn statut(release: str, depart_ms: i64, t: i64) -> Statut needs { Etat, Carn
         let suite = Etat.passages(d.id)
         let sans_pistes: u64 = 0
         for p in suite { if p.brut.source is .None { sans_pistes += 1 } }
-        let titres: Option<i64> = if base { try depot.nombre_de_titres(d.id) } else { .None }
+        let titres: Option<i64> = if base { try depot.nombre_de_titres(d.categorie) } else { .None }
         let spectateurs: u64 = 0
         if Etat.antenne(t) is .Some(a) { for c in a.chaines { if c.id == d.id { spectateurs = c.spectateurs } } }
         chaines.push(StatutChaine {

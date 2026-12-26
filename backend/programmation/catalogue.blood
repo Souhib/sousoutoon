@@ -1,4 +1,4 @@
-/// Ce qu'une chaîne peut diffuser. Les règles des cinq chaînes tiennent dans la façon de remplir le
+/// Ce qu'une catégorie peut diffuser. Les règles des catégories tiennent dans la façon de remplir le
 /// catalogue, pas dans le tirage : une série n'a qu'un seul diffusable (son S1E1), un film aussi,
 /// un dessin animé a tous ses épisodes.
 namespace programmation
@@ -16,13 +16,20 @@ pub struct Diffusable { pub id: str, pub duree_ms: i64 }
 @derive(Eq, Show)
 pub struct Titre { pub id: str, pub diffusables: Vec<Diffusable> }
 
+/// Où est un diffusable : le rang de son titre, le sien dans ce titre, et sa durée.
+@derive(Copy)
+priv struct Place { titre: u64, rang: u64, duree_ms: i64 }
+
 /// Un catalogue propre : trié, sans durée aberrante, sans doublon, sans titre vide.
 pub struct Catalogue {
     priv ids: Vec<str>,
     priv diffusables: Vec<Vec<str>>,
-    priv durees: Map<str, i64>,
+    /// Pour chaque titre, la durée de son plus long diffusable.
+    priv longueurs: Vec<i64>,
+    priv rangs: Map<str, u64>,
+    priv places: Map<str, Place>,
     /// Voir `laisser_finir`.
-    priv sursis: Option<str>,
+    priv sursis: Vec<str>,
 }
 
 /// Range et nettoie. Le tri compte : le tirage choisit un rang, et Jellyfin ne garantit pas l'ordre
@@ -30,20 +37,28 @@ pub struct Catalogue {
 pub fn Catalogue.nouveau(titres: [Titre]) -> Catalogue {
     let ordre: Vec<u64> = [i for i in 0..titres.len()]
     ordre.sort_by { (a: u64, b: u64) -> Ordering => titres[a].id.cmp(titres[b].id) }
-    let c = Catalogue { ids: [], diffusables: [], durees: Map.new(), sursis: .None }
+    let c = Catalogue { ids: [], diffusables: [], longueurs: [], rangs: Map.new(), places: Map.new(), sursis: [] }
     for i in ordre {
         let t = titres[i]
-        if !c.ids.is_empty() && c.ids[c.ids.len() - 1] == t.id { continue }
-        let bons: Vec<str> = []
+        if c.rangs.contains(t.id) { continue }
+        let rang = c.ids.len()
+        let bons: Vec<Diffusable> = []
         for d in t.diffusables {
-            if d.duree_ms < DUREE_MIN_MS || d.duree_ms > DUREE_MAX_MS || c.durees.contains(d.id) { continue }
-            c.durees.insert(d.id.clone(), d.duree_ms)
-            bons.push(d.id.clone())
+            if d.duree_ms < DUREE_MIN_MS || d.duree_ms > DUREE_MAX_MS || c.places.contains(d.id) { continue }
+            c.places.insert(d.id.clone(), Place { titre: rang, rang: 0, duree_ms: d.duree_ms })
+            bons.push(d.clone())
         }
         if bons.is_empty() { continue }
-        bons.sort()
+        bons.sort_by { a, b => a.id.cmp(b.id) }
+        let longueur: i64 = 0
+        for k in 0..bons.len() {
+            c.places.insert(bons[k].id.clone(), Place { titre: rang, rang: k, duree_ms: bons[k].duree_ms })
+            longueur = std.num.max(longueur, bons[k].duree_ms)
+        }
         c.ids.push(t.id.clone())
-        c.diffusables.push(move bons)
+        c.diffusables.push([d.id.clone() for d in bons])
+        c.longueurs.push(longueur)
+        c.rangs.insert(t.id.clone(), rang)
     }
     c
 }
@@ -52,10 +67,12 @@ pub fn Catalogue.nouveau(titres: [Titre]) -> Catalogue {
 pub fn Catalogue.nombre(c: Catalogue) -> u64 { c.ids.len() }
 
 /// `item` n'est plus à tirer, mais son fichier se lit encore : s'il est à l'antenne, il va au bout.
-pub fn Catalogue.laisser_finir(mut c: Catalogue, item: str) { c.sursis = .Some(item.clone()) }
+pub fn Catalogue.laisser_finir(mut c: Catalogue, item: str) { c.sursis.push(item.clone()) }
 
 /// Peut-on garder ce programme à l'antenne ?
-pub fn Catalogue.peut_finir(c: Catalogue, item: str) -> bool { c.durees.contains(item) || c.sursis == .Some(item.clone()) }
+pub fn Catalogue.peut_finir(c: Catalogue, item: str) -> bool { c.places.contains(item) || c.sursis.contains(item) }
 
 /// La durée d'un diffusable, `.None` s'il n'est plus au catalogue.
-pub fn Catalogue.duree(c: Catalogue, item: str) -> Option<i64> { c.durees.lookup(item) }
+pub fn Catalogue.duree(c: Catalogue, item: str) -> Option<i64> {
+    if c.places.lookup(item) is .Some(p) { .Some(p.duree_ms) } else { .None }
+}

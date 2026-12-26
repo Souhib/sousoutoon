@@ -1,7 +1,7 @@
 # Ce que j'ai appris de Blood
 
 [Blood](https://github.com/anomalyco/blood) est un langage compilé, sans ramasse-miettes, encore en pré-alpha. Le serveur de
-sousoutoon+ en compte environ 7 000 lignes, réparties en cinq paquets, et près de 200 tests.
+sousoutoon+ en compte environ 7 600 lignes, réparties en cinq paquets, et 4 800 de plus pour ses 223 tests.
 
 Tout ce qui suit vaut pour la **version 0.0.19**, en décembre 2026, et vient du code de ce dépôt, de la documentation livrée avec
 le compilateur ou de petits essais. Le langage change vite, sans promesse de compatibilité avant la 1.0 : une remarque peut déjà
@@ -55,7 +55,7 @@ avance, recule ou saute neuf jours, des titres entrent et sortent. Après chaque
 doit rien changer.
 
 [`mutants.py`](../backend/outils/mutants.py) éprouve les tests eux-mêmes : il glisse une faute dans la logique et vérifie qu'au moins un
-test échoue. Les treize fautes essayées ont toutes été vues.
+test échoue. Les 28 fautes essayées ont toutes été vues.
 
 ### On n'oublie pas un processus
 
@@ -69,7 +69,7 @@ et sort quand elles ont fini.
 
 - `@derive(std.Json)` lit et écrit les structures. Un champ inconnu est ignoré, un `Option` absent vaut `.None`.
 - Dans `sql"… WHERE id = $id"`, `$id` est une valeur liée, pas du texte collé.
-- Le serveur tient en un exécutable de 4,5 Mo.
+- Le serveur tient en un exécutable de 4,6 Mo.
 
 ## Ce qui coûte
 

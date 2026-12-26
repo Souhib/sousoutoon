@@ -51,7 +51,7 @@ test "autour : l'antenne puis la suite, avec les noms, et rien pendant une panne
         std.sys.Clock.Test.advance(std.time.Duration { ns: T0_NS })
         graine("animes")?
         enregistrer("animes", [titre("A", "1"), titre("B", "2"), titre("C", "3")], [fiche("a", "A"), fiche("b", "B"), fiche("c", "C")])?
-        entretenir("animes", lire_catalogue("animes")?, .{})?
+        entretenir(["animes"], lire_catalogue("animes")?, .{})?
         let t = maintenant_ms()
         let p = autour("animes", t + 1_500_000, 4)?
         assert p.len() == 4 && p[0].seq == 1 && p[0].debut_ms == t + 1_500_000 && p[1].debut_ms == p[0].fin_ms
@@ -147,7 +147,7 @@ test "fichiers à suivre : ceux de la grille à venir et les écartés, avec ce 
         graine("films")?
         let bibliotheque: Vec<Fiche> = [fiche("a", "a"), fiche("b", "b"), Fiche { refus: .Some("image disque"), ..fiche("iso", "iso") }]
         enregistrer("films", [], bibliotheque)?
-        entretenir("films", lire_catalogue("films")?, .{})?
+        entretenir(["films"], lire_catalogue("films")?, .{})?
         let t = maintenant_ms()
         // Jamais lus : il n'y a encore rien à comparer.
         assert a_suivre(t)?.is_empty()
@@ -241,7 +241,7 @@ test "une série sans épisode à diffuser est nommée" {
         migrer()?
         graine("series")?
         enregistrer("series", [titre("A", "1"), titre("B", "2")], [fiche("a", "A")])?
-        assert sans_episode()? == [Ecarte { chaine: "series", nom: "Titre B", detail: "aucun épisode 1" }]
+        assert sans_episode()? == [Ecarte { categorie: "series", nom: "Titre B", detail: "aucun épisode 1" }]
     }
 }
 

@@ -35,47 +35,75 @@ test "la graine est tirée une fois, puis relue" {
     }
 }
 
-test "le journal relu en base est celui calculé en mémoire, passage après passage" {
+/// Les deux journaux, relus en base.
+priv fn relire(chaines: [str], graines: [u64]) -> Vec<programmation.Chaine> needs { sql.Db } fails { sql.Error } {
+    let l: Vec<programmation.Chaine> = []
+    for i in 0..chaines.len() { l.push(programmation.Chaine { graine: graines[i], journal: lire_journal(chaines[i])? }) }
+    l
+}
+
+priv fn journaux(l: [programmation.Chaine]) -> Vec<Vec<programmation.Programme>> { [x.journal.clone() for x in l] }
+
+test "les journaux relus en base sont ceux calculés en mémoire, passage après passage" {
     provide { std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed } {
         migrer()?
         std.sys.Clock.Test.advance(std.time.Duration { ns: T0_NS })
-        let g = graine("dessins-animes")?
-        let memoire: Vec<programmation.Programme> = []
+        let ids = ["dessins-animes", "dessins-animes-2"]
+        let graines = [graine(ids[0])?, graine(ids[1])?]
+        let memoire = relire(ids, graines)?
         for i in 0..30u64 {
             // Le catalogue change, le temps avance de 5 h, avec une panne de trois jours au milieu.
             let c = catalogue(4 + i / 3)
-            let p = programmation.planifier(memoire, c, g, .{}, maintenant_ms())?
-            p.clone().appliquer(mut memoire)
-            assert entretenir("dessins-animes", c, .{})? == p
-            assert lire_journal("dessins-animes")? == memoire
+            let p = programmation.planifier(memoire, c, .{}, maintenant_ms())?
+            for k in 0..2u64 { p[k].clone().appliquer(mut memoire[k].journal) }
+            assert entretenir(ids, c, .{})? == p
+            assert journaux(relire(ids, graines)?) == journaux(memoire)
             std.sys.Clock.Test.advance(std.time.Duration { ns: (if i == 15 { 72 } else { 5 }) * 3_600_000_000_000 })
         }
-        assert memoire.len() > 150
+        assert memoire.all({ x => x.journal.len() > 150 })
     }
 }
 
-test "deux chaînes ne se mélangent pas" {
+test "deux catégories ne se mélangent pas" {
     provide { std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed } {
         migrer()?
         std.sys.Clock.Test.advance(std.time.Duration { ns: T0_NS })
-        entretenir("films", catalogue(20), .{})?
+        entretenir(["films", "films-2"], catalogue(20), .{})?
         let films = lire_journal("films")?
-        entretenir("series", catalogue(5), .{})?
+        entretenir(["series", "series-2"], catalogue(5), .{})?
         assert lire_journal("films")? == films
     }
 }
 
-test "écriture concurrente : la seconde est refusée en bloc, le journal reste entier" {
+test "une chaîne arrive à côté d'un journal qui a déjà vécu : il ne bouge pas" {
     provide { std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed } {
         migrer()?
         std.sys.Clock.Test.advance(std.time.Duration { ns: T0_NS })
-        let vide: Vec<programmation.Programme> = []
-        let g = graine("films")?
-        let a = programmation.planifier(vide, catalogue(20), g, .{}, maintenant_ms())?
-        let b = programmation.planifier(vide, catalogue(20), g + 1, .{}, maintenant_ms())?
-        ecrire_plan("films", a)?
+        for _i in 0..4 {
+            entretenir(["films"], catalogue(60), .{})?
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 5 * 3_600_000_000_000 })
+        }
         let avant = lire_journal("films")?
-        assert (try ecrire_plan("films", b)) is .Err(.UniqueViolation)
-        assert lire_journal("films")? == avant
+        let t = maintenant_ms()
+        entretenir(["films", "films-2"], catalogue(60), .{})?
+        assert lire_journal("films")?[0..avant.len()] == avant[0..avant.len()]
+        let seconde = lire_journal("films-2")?
+        assert seconde[0].debut_ms == t
+        for a in seconde { for b in avant { assert b.fin_ms <= t || a.titre != b.titre || a.debut_ms >= avant[avant.len() - 1].fin_ms } }
+    }
+}
+
+test "les plans d'une paire s'écrivent ensemble : la seconde refusée, la première ne bouge pas" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed } {
+        migrer()?
+        std.sys.Clock.Test.advance(std.time.Duration { ns: T0_NS })
+        let ids = ["films", "films-2"]
+        let l = relire(ids, [graine("films")?, graine("films-2")?])?
+        let p = programmation.planifier(l, catalogue(20), .{}, maintenant_ms())?
+        // Un autre processus a prévu la seconde entre-temps.
+        ecrire_plans(["films-2"], [p[1].clone()])?
+        let avant = lire_journal("films-2")?
+        assert (try ecrire_plans(ids, p)) is .Err(.UniqueViolation)
+        assert lire_journal("films")?.is_empty() && lire_journal("films-2")? == avant
     }
 }

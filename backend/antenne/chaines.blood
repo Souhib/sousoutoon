@@ -1,4 +1,7 @@
-/// Les cinq chaînes, dans l'ordre de l'immeuble. Le tableau de docs/architecture.md, en code.
+/// Les cinq catégories et leurs dix chaînes, dans l'ordre de l'immeuble. Le tableau de docs/architecture.md, en code.
+///
+/// Une catégorie est une bibliothèque : ses titres, ses fichiers et ce qu'on en sait lui appartiennent. Une chaîne est une antenne :
+/// elle a son journal, son image fixe et son public.
 namespace antenne
 
 /// Ce qu'une bibliothèque donne à diffuser.
@@ -7,19 +10,38 @@ pub enum Regle { PremierEpisode, TousLesEpisodes, Unitaires }
 
 /// `reglage` : la variable qui donne l'identifiant de sa bibliothèque dans Jellyfin (config.blood).
 @derive(Eq, Show)
-pub struct Definition { pub id: str, pub nom: str, pub reglage: str, pub regle: Regle }
+pub struct Categorie { pub id: str, pub nom: str, pub reglage: str, pub regle: Regle }
+
+/// `nom` : celui de la catégorie. `numero` : 1 ou 2.
+@derive(Eq, Show)
+pub struct Definition { pub id: str, pub categorie: str, pub numero: u64, pub nom: str }
+
+pub fn categories() -> Vec<Categorie> {
+    [
+        Categorie { id: "series", nom: "Séries", reglage: "SOUSOUTOON_BIBLIOTHEQUE_SERIES", regle: .PremierEpisode },
+        Categorie { id: "animes", nom: "Animés", reglage: "SOUSOUTOON_BIBLIOTHEQUE_ANIMES", regle: .PremierEpisode },
+        Categorie { id: "dessins-animes", nom: "Dessins animés", reglage: "SOUSOUTOON_BIBLIOTHEQUE_DESSINS_ANIMES", regle: .TousLesEpisodes },
+        Categorie { id: "films", nom: "Films", reglage: "SOUSOUTOON_BIBLIOTHEQUE_FILMS", regle: .Unitaires },
+        Categorie { id: "spectacles", nom: "Spectacles", reglage: "SOUSOUTOON_BIBLIOTHEQUE_SPECTACLES", regle: .Unitaires },
+    ]
+}
+
+/// Les chaînes d'une catégorie. La première porte son identifiant : elle existait avant la seconde, et la base la connaît sous ce nom.
+pub fn antennes(categorie: str) -> Vec<str> { [categorie.clone(), "$categorie-2"] }
 
 pub fn definitions() -> Vec<Definition> {
-    [
-        Definition { id: "series", nom: "Séries", reglage: "SOUSOUTOON_BIBLIOTHEQUE_SERIES", regle: .PremierEpisode },
-        Definition { id: "animes", nom: "Animés", reglage: "SOUSOUTOON_BIBLIOTHEQUE_ANIMES", regle: .PremierEpisode },
-        Definition { id: "dessins-animes", nom: "Dessins animés", reglage: "SOUSOUTOON_BIBLIOTHEQUE_DESSINS_ANIMES", regle: .TousLesEpisodes },
-        Definition { id: "films", nom: "Films", reglage: "SOUSOUTOON_BIBLIOTHEQUE_FILMS", regle: .Unitaires },
-        Definition { id: "spectacles", nom: "Spectacles", reglage: "SOUSOUTOON_BIBLIOTHEQUE_SPECTACLES", regle: .Unitaires },
-    ]
+    let toutes: Vec<Definition> = []
+    for c in categories() {
+        let ids = antennes(c.id)
+        for i in 0..ids.len() { toutes.push(Definition { id: ids[i].clone(), categorie: c.id.clone(), numero: i + 1, nom: c.nom.clone() }) }
+    }
+    toutes
 }
 
 pub fn definition(id: str) -> Option<Definition> {
     for d in definitions() { if d.id == id { return .Some(d.clone()) } }
     .None
 }
+
+/// « Séries 2 » : de quoi distinguer les deux dans une alerte.
+pub fn Definition.en_clair(d: Definition) -> str { "${d.nom} ${d.numero}" }

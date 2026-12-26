@@ -1,6 +1,6 @@
 # Architecture
 
-sousoutoon+ diffuse une médiathèque Jellyfin comme de la télévision : cinq chaînes qui tournent en
+sousoutoon+ diffuse une médiathèque Jellyfin comme de la télévision : dix chaînes, deux par catégorie, qui tournent en
 permanence, qu'on prend en cours de route. Un seul serveur, accessible depuis un réseau Tailscale (« tailnet ») seulement.
 
 ```
@@ -49,9 +49,10 @@ navigateur ──443──▶ Caddy
 
 ## Les chaînes
 
-Chaque chaîne lit une bibliothèque Jellyfin, dont l'identifiant est un réglage.
+Une **catégorie** est une bibliothèque Jellyfin, dont l'identifiant est un réglage. Une **chaîne** est une antenne. Chaque catégorie en
+a deux : la première porte son identifiant, la seconde y ajoute `-2` (`films`, `films-2`).
 
-| id | nom | tirage |
+| catégorie | nom | tirage |
 |---|---|---|
 | `series` | Séries | le premier épisode de chaque série, par cycles |
 | `animes` | Animés | le premier épisode de chaque animé, par cycles |
@@ -59,7 +60,34 @@ Chaque chaîne lit une bibliothèque Jellyfin, dont l'identifiant est un réglag
 | `films` | Films | un film au hasard, par cycles |
 | `spectacles` | Spectacles | un spectacle au hasard, par cycles |
 
-« Par cycles » : tout passe une fois avant qu'un titre revienne. La saison 0 des dessins animés est exclue.
+« Par cycles » : tout passe une fois, sur l'une ou l'autre des deux chaînes, avant qu'un titre revienne. La saison 0 des dessins
+animés est exclue.
+
+### Deux chaînes, une seule suite
+
+Les deux grilles d'une catégorie se prévoient ensemble, en relisant les deux journaux (`programmation/grille.blood`) et s'écrivent en
+une seule transaction. Ce qui tient toujours :
+
+- **Jamais le même titre sur les deux en même temps**, même quand une grille se refait au milieu de l'autre. Seule exception : un seul
+  titre au catalogue ; il passe alors sur les deux, plutôt que de laisser une antenne vide.
+- **Le cycle est commun**, celui des épisodes d'un dessin animé aussi. Une chaîne qui se refait peut puiser dans le cycle suivant
+  pendant que l'autre finit l'ancien : le numéro ne redescend jamais sur une chaîne, mais il n'est pas dans l'ordre des heures de l'une
+  à l'autre.
+- **Un demi-catalogue sépare deux passages d'un titre**, toutes chaînes confondues, passés et déjà prévus. Quand c'est impossible, on
+  prend le titre le plus loin de ses autres passages.
+- **La chaîne qui finit la première tire toujours la suivante.** Les tirages suivent donc l'ordre des heures, et la grille ne dépend pas du
+  moment où on la prévoit.
+- **Une chaîne qui naît ou se refait ne dérange pas l'autre** : elle tire entre ses programmes déjà prévus. Avec une poignée de titres
+  (cinq au plus dans les essais), l'autre peut les occuper tous à la fois : alors seulement sa suite se refait aussi.
+- **Une chaîne qui naît à côté d'une autre n'en reprend aucun titre déjà prévu**, tant qu'il en reste un autre à un demi-catalogue de
+  distance, quitte à repasser l'un des siens. Trente-deux dessins animés ne remplissent pas douze heures sur deux chaînes : là, elle
+  en reprend. Une chaîne qui se refait plus tard suit la règle ordinaire.
+
+Un titre, un fichier et tout ce qu'on en sait (pistes, contrôle, refus) sont à la catégorie : dans `titres` et `fiches`, la colonne
+`chaine` porte son identifiant. Ce qu'on apprend d'un fichier se montre donc sur les deux chaînes. La seconde n'a demandé aucune
+migration : une version d'avant redémarre sur la même base, et ne voit que la première.
+
+### Le premier épisode
 
 Le premier épisode, en Séries et Animés, c'est S1E1. S'il manque, c'est S0E1, à condition d'être sorti avant tous les
 épisodes connus de la saison 1 : certaines séries s'ouvrent vraiment par des épisodes spéciaux, alors qu'un bonus sort après la
@@ -77,14 +105,15 @@ qu'un fichier lisible ne l'a pas remplacée.
 | paquet | rôle | dépend du monde ? |
 |---|---|---|
 | `programmation` | tirage, grille | non |
-| `jellyfin` | réponses JSON → structures, règles des chaînes | non |
+| `jellyfin` | réponses JSON → structures, règles des catégories | non |
 | `depot` | migrations et requêtes | `sql.Db` |
 | `video` | index mkv, choix copie/repli, commandes, passes, séances, images fixes, contrôle | processus, fichiers |
 | `antenne` | exécutable : HTTP, SSE, identité, tâches de fond, assemblage | tout |
 
 Tâches de fond : catalogue (tous les quarts d'heure et au démarrage), grille (toutes les minutes, 12 h d'avance),
 préparation (images, titres français, contrôle et sous-titres des programmes à venir), suivi des fichiers (11 min), images fixes
-(seulement si quelqu'un a la page ouverte), ménage des passes, partie de jeu en cours ou non (15 s). Une échéance plus lointaine que
+(seulement si quelqu'un a la page ouverte : une toutes les deux secondes, chaque chaîne à son tour, donc vingt secondes pour les dix ;
+le premier tour va plus vite, et une partie de jeu l'étire à deux minutes), ménage des passes, partie de jeu en cours ou non (15 s). Une échéance plus lointaine que
 son propre pas veut dire que l'horloge de la machine a été corrigée en arrière : la tâche passe tout de suite.
 
 Une bibliothèque que Jellyfin ne rend pas, ou que la base refuse, n'empêche pas de lire les autres : son ancien catalogue sert
@@ -224,7 +253,7 @@ mais jamais pendant qu'il passe. Rien ne se contrôle pendant une partie, et un 
 Un stockage malade ne doit accuser aucun fichier. Un refus demande donc deux mauvais verdicts séparés d'au moins 90 s, et le stockage
 répondant à la fin : `stat -f` l'interroge à chaque fois, quand un `test -d` se contenterait des attributs que NFS garde en
 mémoire. Puis on cherche une autre cause : le dossier de la bibliothèque a disparu, des fichiers déjà lus ne se
-lisent plus, 5 refus en une heure, un dixième de la chaîne déjà écarté. Une seule suffit pour ne rien écarter pendant un quart
+lisent plus, 5 refus en une heure, un dixième de la catégorie déjà écarté. Une seule suffit pour ne rien écarter pendant un quart
 d'heure et le dire (`refus_suspendus`).
 
 Un refus n'est pas définitif : le fichier est rejugé au bout d'une heure s'il était absent, sinon d'un jour, puis deux, quatre,
@@ -234,7 +263,7 @@ jusqu'à trente, et tout de suite si le fichier est remplacé.
 
 | dossier de `src/` | rôle |
 |---|---|
-| `api` | types du contrat, appels, fil d'événements qui se reconnecte seul |
+| `api` | types du contrat, les dix chaînes et leurs paires, appels, fil d'événements qui se reconnecte seul |
 | `immeuble` | la façade : caméra, lumière, WebGL 2 sans bibliothèque, image fixe en repli. Le reste du site n'en connaît que `contrat.ts` |
 | `tele`, `lecteur` | le poste : séances, hls.js, reprises, clavier, souris, plein écran. Sans React |
 | `etat`, `temps` | magasin et adresses ; grille et mots français (logique pure, testée) |
@@ -245,6 +274,9 @@ jusqu'à trente, et tout de suite si le fichier est remplacé.
   montants et les têtes. Textes et vidéo prennent leur place dans la même image que la toile (`surLieux`).
 - **La façade est rendue d'avance, sa lumière non.** Une scène 3D donne une carte de lumière grise par lampe
   (`atelier/immeuble/scene.py`) ; le navigateur les colore et les additionne, selon l'heure et l'image de chaque chaîne.
+  Treize cartes (ciel, soleil, réverbères, dix télés) tiennent dans quatre textures, une par canal.
+- **Une chaîne qui manque est une fenêtre éteinte.** Pendant une mise à jour, la page peut parler à un serveur qui n'en connaît que
+  cinq : elle garde ce qu'elle savait des autres, et ignore celles qu'elle ne connaît pas (`rangerChaines`).
 - **Une seule `<video>` affichée à la fois** : à deux, Chromium fait tomber la page à 30 images par seconde. La réserve se
   prépare cachée, et une copie de la dernière image tient l'écran pendant l'échange.
 - **Firefox sur Mac et le HEVC** : jusqu'à sa version 163, il déclare illisible un flux qui commence par une image clé suivie
@@ -270,7 +302,7 @@ ligne, sont dans [`deploy/README.md`](../deploy/README.md).
 | `ORIGINE` | refus | l'adresse du site, `https://tv.exemple.fr`, exigée dans `Origin` pour toute écriture |
 | `BD` | refus | `postgres://utilisateur@machine:port/base`, sans mot de passe |
 | `BD_MDP`, `CLE_JELLYFIN` | refus | le chemin d'un fichier d'une ligne qui tient le secret |
-| `BIBLIOTHEQUE_SERIES`, `_ANIMES`, `_DESSINS_ANIMES`, `_FILMS`, `_SPECTACLES` | refus | la bibliothèque Jellyfin de chaque chaîne, 32 chiffres hexadécimaux, toutes différentes |
+| `BIBLIOTHEQUE_SERIES`, `_ANIMES`, `_DESSINS_ANIMES`, `_FILMS`, `_SPECTACLES` | refus | la bibliothèque Jellyfin de chaque catégorie, 32 chiffres hexadécimaux, toutes différentes |
 | `ADMIN` | personne | l'adresse de connexion Tailscale de l'administrateur |
 | `JELLYFIN` | `http://127.0.0.1:8096` | l'adresse de Jellyfin |
 | `NAS` | `/mnt/nas-antenne` | le montage des fichiers vidéo (`/mnt/nas`, le nom courant d'un montage ordinaire, est refusé) |
@@ -288,7 +320,7 @@ ligne, sont dans [`deploy/README.md`](../deploy/README.md).
 | `flux/` | segments des passes | `/flux/<jeton>/…`, après accord |
 | `prep/` | sous-titres WebVTT, contrôles | `/flux/<jeton>/…`, après accord |
 | `images/` | images des programmes, au nom jamais réemployé (gardées un an par le navigateur) | `/images/…` |
-| `fixes/` | image récente par chaîne (gardée 30 s) | `/fixes/…` |
+| `fixes/` | image récente par chaîne (gardée 150 s) | `/fixes/…` |
 
 Tout autre fichier du cache est illisible de dehors. `/interne/flux` reçoit l'adresse demandée dans `X-Forwarded-Uri`
 (paramètres compris) et rend 204 avec `X-Flux-Fichier`, chemin relatif au cache : `flux/…` ou `prep/…`, des

@@ -10,7 +10,7 @@ priv const ESSAIS_MAX: u64 = 2
 priv const SURSIS_MS: i64 = 900_000
 /// Au-delà, ce ne sont plus de mauvais fichiers mais une panne qui les accuse tous.
 priv const REFUS_PAR_HEURE: i64 = 5
-/// Un dixième d'une chaîne, et trois fichiers au moins.
+/// Un dixième d'une catégorie, et trois fichiers au moins.
 priv const PART_ECARTEE: i64 = 10
 priv const ECARTES_MIN: i64 = 3
 /// Un fichier absent : son dossier est peut-être renommé, ou Jellyfin pas encore au courant.
@@ -65,7 +65,7 @@ priv fn pistes_manquent(p: EnGrille, e: Echecs, t: i64) -> bool {
     p.brut.source is .None && p.brut.controle != .Some(2) && e.permet("pistes:${p.brut.item}", t)
 }
 
-/// Les programmes des cinq chaînes, du plus proche au plus lointain.
+/// Les programmes des dix chaînes, du plus proche au plus lointain.
 pub fn a_venir() -> Vec<EnGrille> needs { Etat } {
     let tous: Vec<EnGrille> = []
     for d in definitions() { for p in Etat.passages(d.id) { tous.push(p.clone()) } }
@@ -93,20 +93,21 @@ priv fn panne_d_a_cote(p: EnGrille, l: Lieux) -> Option<str>
     needs { Atelier, sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error }
 {
     if dossier_du_nas(p.brut.chemin ?? "", l) is .Some(d) && !(std.sys.Fs.exists(d) ?? false) { return .Some("$d a disparu") }
-    // Un fichier qu'on a déjà su lire se lit-il encore ? Dans sa chaîne si possible : un autre dossier du NAS
+    // Un fichier qu'on a déjà su lire se lit-il encore ? Dans sa catégorie si possible : un autre dossier du NAS
     // peut aller très bien.
-    let temoins = depot.temoins(p.vu.chaine, p.brut.item)?
+    let categorie = p.categorie()
+    let temoins = depot.temoins(categorie, p.brut.item)?
     if temoins.is_empty() { return .Some("aucun fichier ne se lit") }
-    let voisins = temoins.any { x => x.chaine == p.vu.chaine }
+    let voisins = temoins.any { x => x.categorie == categorie }
     let lu = false
     for x in temoins {
-        if lu || (voisins && x.chaine != p.vu.chaine) { continue }
+        if lu || (voisins && x.categorie != categorie) { continue }
         if chemin_du_nas(x.chemin, l) is .Some(c) { lu = (try Atelier.examiner(x.item, c)).is_ok() }
     }
     if !lu { return .Some("des fichiers qui se lisaient ne se lisent plus") }
     let recents = depot.refus_depuis(depot.maintenant_ms() - programmation.HEURE_MS)?
     if recents >= REFUS_PAR_HEURE { return .Some("$recents fichiers déjà écartés en une heure") }
-    let (ecartes, tous) = depot.part_ecartee(p.vu.chaine)?
+    let (ecartes, tous) = depot.part_ecartee(categorie)?
     if ecartes >= std.num.max(tous / PART_ECARTEE, ECARTES_MIN) { return .Some("$ecartes fichiers déjà écartés sur $tous") }
     .None
 }
@@ -130,7 +131,8 @@ priv fn refuser_fichier(p: EnGrille, detail: str, cle: str, l: Lieux, mut e: Ech
     if panne_d_a_cote(p, l)? is .Some(raison) {
         e.treve_ms = t + SURSIS_MS
         e.surseoir(cle, t)
-        let message = "« ${p.vu.titre} » (${p.vu.chaine}) ne se lit pas, mais la panne semble ailleurs : $raison. En attendant, aucun fichier n'est écarté."
+        let chaine = if definition(p.vu.chaine) is .Some(d) { d.en_clair() } else { p.vu.chaine.clone() }
+        let message = "« ${p.vu.titre} » ($chaine) ne se lit pas, mais la panne semble ailleurs : $raison. En attendant, aucun fichier n'est écarté."
         if Carnet.constater("refus_suspendus", message, t + 2 * SURSIS_MS) { dire("alerte : $message ($detail)") }
         return false
     }
@@ -199,21 +201,22 @@ priv fn chercher_le_francais(a: Acces, p: EnGrille, mut e: Echecs)
     depot.noter_francais(p.brut.titre, nom, resume, t)?
 }
 
+/// Rend la catégorie du programme préparé.
 priv fn faire(g: Geste, a: Acces, l: Lieux, mut e: Echecs) -> str
     needs { Etat, Carnet, Atelier, http.Client, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error }
 {
     match g {
         .Pistes { p } => {
             lire_les_pistes(p, l, mut e)?
-            p.vu.chaine.clone()
+            p.categorie()
         },
         .Image { p, image } => {
             copier(a, p, image, l, mut e)
-            p.vu.chaine.clone()
+            p.categorie()
         },
         .Francais { p } => {
             chercher_le_francais(a, p, mut e)?
-            p.vu.chaine.clone()
+            p.categorie()
         },
     }
 }
@@ -224,7 +227,7 @@ pub fn preparer(a: Acces, sel: str, l: Lieux, mut e: Echecs) -> i64
 {
     let .Some(g) = prochain_geste(a_venir(), sel, e, depot.maintenant_ms()) else { return 5_000 }
     try {
-        rafraichir(faire(g, a, l, mut e)?, sel, l)?
+        rafraichir_la_categorie(faire(g, a, l, mut e)?, sel, l)?
         50
     } catch {
         erreur => {
@@ -264,7 +267,7 @@ pub fn controler(sel: str, l: Lieux, mut e: Echecs) -> i64
     let .Some(p) = prochain_controle(a_venir(), l.cache, e, depot.maintenant_ms()) else { return 5_000 }
     try {
         juger(p, l, mut e)?
-        rafraichir(p.vu.chaine, sel, l)?
+        rafraichir_la_categorie(p.categorie(), sel, l)?
         50
     } catch {
         erreur => {

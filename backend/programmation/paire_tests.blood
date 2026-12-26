@@ -1,0 +1,373 @@
+namespace programmation
+
+/// Deux chaînes neuves.
+priv fn paire(graine: u64) -> Vec<Chaine> { [Chaine { graine, journal: [] }, Chaine { graine: graine + 1, journal: [] }] }
+
+/// Prévoit et applique. Rend les plans.
+priv fn avancer(mut p: Vec<Chaine>, c: Catalogue, pol: Politique, t: i64) -> Vec<Plan> fails { Refus } {
+    let plans = planifier(p, c, pol, t)?
+    for i in 0..p.len() { plans[i].clone().appliquer(mut p[i].journal) }
+    plans
+}
+
+/// Les passages des deux chaînes depuis `depuis`, par heure de début.
+priv fn melanger(p: [Chaine], depuis: i64) -> Vec<(u64, Programme)> {
+    let f: Vec<(u64, Programme)> = []
+    for i in 0..p.len() { for x in p[i].journal { if x.fin_ms > depuis { f.push((i, x.clone())) } } }
+    f.sort_by { a, b => a.1.debut_ms.cmp(b.1.debut_ms) }
+    f
+}
+
+/// Le même titre sur les deux antennes au même moment, depuis `depuis`.
+priv fn doublon(p: [Chaine], depuis: i64) -> Option<str> {
+    for a in p[0].journal {
+        if a.fin_ms <= depuis { continue }
+        for b in p[1].journal {
+            if a.titre == b.titre && a.debut_ms < b.fin_ms && b.debut_ms < a.fin_ms && b.fin_ms > depuis {
+                return .Some("${a.titre} à ${a.debut_ms - T0} et ${b.debut_ms - T0}")
+            }
+        }
+    }
+    .None
+}
+
+/// Un titre deux fois sous le même numéro de cycle, un épisode aussi, ou un numéro qui redescend sur une chaîne.
+priv fn cycle_casse(p: [Chaine]) -> Option<str> {
+    let titres: Set<str> = Set.new()
+    let items: Set<str> = Set.new()
+    for x in p {
+        for k in 0..x.journal.len() {
+            let a = x.journal[k]
+            if !titres.insert("${a.cycle}/${a.titre}") { return .Some("${a.titre} deux fois au cycle ${a.cycle}") }
+            if !items.insert("${a.cycle_item}/${a.item}") { return .Some("${a.item} deux fois au cycle ${a.cycle_item}") }
+            if k > 0 && a.cycle < x.journal[k - 1].cycle { return .Some("le cycle redescend en ${a.seq}") }
+        }
+    }
+    .None
+}
+
+/// Le même titre deux fois de suite sur une chaîne.
+priv fn enchaine(p: [Chaine]) -> bool {
+    for x in p { for k in 1..x.journal.len() { if x.journal[k].titre == x.journal[k - 1].titre { return true } } }
+    false
+}
+
+/// Le plus petit nombre de passages entre deux fois le même titre.
+priv fn plus_petit_ecart(f: [(u64, Programme)]) -> u64 {
+    let petit = std.u64.MAX
+    let dernier: Map<str, u64> = Map.new()
+    for k in 0..f.len() {
+        if dernier.lookup(f[k].1.titre) is .Some(j) { petit = std.num.min(petit, k - j - 1) }
+        dernier.insert(f[k].1.titre.clone(), k)
+    }
+    petit
+}
+
+/// Un titre dont tous les épisodes durent `minutes`.
+priv fn long(i: u64, minutes: u64) -> Titre { Titre { id: "t$i", diffusables: [Diffusable { id: "t$i-e0", duree_ms: min_ms(minutes) }] } }
+
+test "deux chaînes neuves : bonnes toutes les deux, un cycle partagé, rien à refaire ensuite" {
+    let c = Catalogue.nouveau(titres(30, 1))
+    let p = paire(7)
+    let plans = avancer(mut p, c, .{}, T0)?
+    assert plans.all({ x => x.reprise && x.ajouts[0].debut_ms == T0 })
+    for x in p { assert defaut(x.journal, c, .{}, T0) == .None }
+    assert doublon(p, 0) == .None && cycle_casse(p) == .None
+    // Un catalogue entier est passé, à deux, avant que quoi que ce soit revienne.
+    let f = melanger(p, 0)
+    assert f.len() > 30 && f[0..30].all({ x => x.1.cycle == 1 }) && f[30].1.cycle == 2
+    assert planifier(p, c, .{}, T0)?.all({ x => x.est_vide() })
+}
+
+test "la seconde naît à côté de la première : celle-ci ne bouge pas, et rien de ce qu'elle a prévu n'est repris" {
+    // Quatre-vingts titres, dont une vingtaine prévus : il en reste assez pour ne rien reprendre.
+    let c = Catalogue.nouveau(titres(80, 1))
+    for graine in 0..40u64 {
+        let j: Vec<Programme> = []
+        let t = T0
+        // Des jours de vie seule, puis l'heure du passage à deux chaînes, n'importe où dans un programme.
+        for _k in 0..30u64 { planifier_seule(j, c, graine, .{}, t)?.appliquer(mut j); t += 5 * HEURE_MS }
+        t = t - 5 * HEURE_MS + graine.to_i64() * 60_000
+        let avant = j.clone()
+        let p: Vec<Chaine> = [Chaine { graine, journal: move j }, Chaine { graine: graine + 1, journal: [] }]
+        let plans = avancer(mut p, c, .{}, t)?
+        assert plans[0].effacer_depuis is .None && plans[0].couper_a is .None && !plans[0].reprise
+        assert p[0].journal[0..avant.len()] == avant[0..avant.len()]
+        assert plans[1].reprise && p[1].journal[0].debut_ms == t
+        let prevus: Set<str> = Set.new()
+        for x in avant { if x.fin_ms > t { prevus.insert(x.titre.clone()) } }
+        let fin = avant[avant.len() - 1].fin_ms
+        for x in p[1].journal { if x.debut_ms < fin { assert !prevus.contains(x.titre) } }
+        assert doublon(p, 0) == .None && cycle_casse(p) == .None
+    }
+}
+
+/// Un titre que la première n'avait pas prévu était-il à l'écart voulu, quand la seconde a tiré `x` ? `gardes` : ce que la première
+/// avait déjà de programmes.
+priv fn autre_convenait(p: [Chaine], gardes: u64, prevus: Set<str>, x: Programme, n: u64) -> bool {
+    let f = melanger(p, 0)
+    // Au moment du tirage : tout ce qui commence avant, et ce que la première avait prévu après.
+    f.retain { y => y.1.debut_ms < x.debut_ms || (y.0 == 0 && (y.1.debut_ms == x.debut_ms || y.1.seq < gardes)) }
+    let place: u64 = 0
+    for y in f { if y.1.debut_ms <= x.debut_ms { place += 1 } }
+    let proches: Set<str> = Set.new()
+    for k in 0..f.len() { if (if k < place { place - k } else { k - place + 1 }) <= ecart_minimal(n) { proches.insert(f[k].1.titre.clone()) } }
+    for r in 0..n { if !prevus.contains("t$r") && !proches.contains("t$r") { return true } }
+    false
+}
+
+test "la seconde naît avec quarante ou cinquante titres : elle n'en reprend un que si aucun autre n'est à l'écart voulu" {
+    // Cinquante courts, dont une trentaine prévus ; trente-neuf plus longs, dont dix-sept.
+    for (n, court, etendue) in [(50u64, 22u64, 5u64), (39, 55, 50)] {
+        let liste: Vec<Titre> = [long(i, court + i * 7 % etendue) for i in 0..n]
+        let c = Catalogue.nouveau(liste)
+        let pol = Politique { minimum: 16 }
+        let sans_reprise: u64 = 0
+        for graine in 0..60u64 {
+            let j: Vec<Programme> = []
+            let t = T0
+            // Plus ou moins longtemps seule : la seconde naît n'importe où dans un cycle.
+            for _k in 0..graine + 1 { t += 7 * HEURE_MS; planifier_seule(j, c, graine, pol, t)?.appliquer(mut j) }
+            let prevus: Set<str> = Set.new()
+            for x in j { if x.fin_ms > t { prevus.insert(x.titre.clone()) } }
+            let gardes = j.len()
+            let p: Vec<Chaine> = [Chaine { graine, journal: move j }, Chaine { graine: graine + 1, journal: [] }]
+            avancer(mut p, c, pol, t)?
+            let reprises: Vec<Programme> = [x.clone() for x in p[1].journal if prevus.contains(x.titre)]
+            for x in reprises { assert !autre_convenait(p, gardes, prevus, x, n) }
+            if reprises.is_empty() { sans_reprise += 1 }
+            // À un passage près : entre deux passages déjà prévus, l'écart complet n'existe pas toujours.
+            assert doublon(p, 0) == .None && cycle_casse(p) == .None && plus_petit_ecart(melanger(p, 0)) >= ecart_minimal(n) - 1
+        }
+        // Le plus souvent, elle n'en reprend aucun.
+        assert sans_reprise > 40
+    }
+}
+
+test "la seconde naît avec trop peu de titres : elle en reprend, mais jamais en même temps" {
+    // Trente-deux titres, et la première en a déjà prévu davantage.
+    let liste: Vec<Titre> = [Titre { id: "t$i", diffusables: [Diffusable { id: "t$i-e$k", duree_ms: min_ms(20 + (i + k) % 9) } for k in 0..12u64] } for i in 0..32u64]
+    let c = Catalogue.nouveau(liste)
+    for graine in 0..40u64 {
+        let j: Vec<Programme> = []
+        planifier_seule(j, c, graine, .{}, T0)?.appliquer(mut j)
+        let t = T0 + graine.to_i64() * 60_000
+        let avant = j.clone()
+        let p: Vec<Chaine> = [Chaine { graine, journal: move j }, Chaine { graine: graine + 1, journal: [] }]
+        avancer(mut p, c, .{}, t)?
+        assert p[0].journal[0..avant.len()] == avant[0..avant.len()]
+        assert doublon(p, 0) == .None && cycle_casse(p) == .None
+        assert defaut(p[1].journal, c, .{}, t) == .None
+        // Au pire au milieu de deux passages déjà prévus : à un quart de catalogue de chacun, à peu de chose près.
+        assert plus_petit_ecart(melanger(p, 0)) >= 5
+    }
+}
+
+test "un titre qui disparaît refait la chaîne qui le prévoyait, au milieu de l'autre qui ne bouge pas" {
+    let tous = titres(60, 1)
+    let p = paire(3)
+    avancer(mut p, Catalogue.nouveau(tous), .{}, T0)?
+    let parti = p[1].journal[4].titre.clone()
+    let avant = p[0].journal.clone()
+    // Celui-là n'est prévu que sur la seconde : on le vérifie, sans quoi l'essai ne dirait rien.
+    assert !avant.any({ x => x.titre == parti })
+    let restants: Vec<Titre> = [x.clone() for x in tous if x.id != parti]
+    let c = Catalogue.nouveau(restants)
+    let t = T0 + 60_000
+    let plans = avancer(mut p, c, .{}, t)?
+    assert plans[0].effacer_depuis is .None && plans[1].effacer_depuis == .Some(4)
+    assert p[0].journal[0..avant.len()] == avant[0..avant.len()]
+    for x in p { assert defaut(x.journal, c, .{}, t) == .None }
+    assert doublon(p, 0) == .None && cycle_casse(p) == .None
+}
+
+test "un titre coupé pendant sa diffusion est libre aussitôt pour l'autre chaîne" {
+    // « a » perd le fichier qui passe, et en garde un autre.
+    let a = Titre { id: "a", diffusables: [Diffusable { id: "a2", duree_ms: min_ms(50) }] }
+    let b = Titre { id: "b", diffusables: [Diffusable { id: "b1", duree_ms: min_ms(30) }] }
+    let c = Catalogue.nouveau([a, b, Titre { id: "c", diffusables: [Diffusable { id: "c1", duree_ms: min_ms(100) }] }])
+    let p: Vec<Chaine> = [
+        Chaine { graine: 1, journal: [Programme { seq: 0, debut_ms: T0, fin_ms: T0 + min_ms(100), titre: "a", item: "a1", cycle: 1, cycle_item: 1 }] },
+        Chaine { graine: 2, journal: [Programme { seq: 0, debut_ms: T0, fin_ms: T0 + min_ms(30), titre: "b", item: "b1", cycle: 1, cycle_item: 1 }] },
+    ]
+    let t = T0 + min_ms(10)
+    let plans = avancer(mut p, c, .{}, t)?
+    assert plans[0].couper_a == .Some(t) && plans[1].couper_a is .None
+    assert p[0].journal[1].debut_ms == t && p[0].journal[1].titre == "c"
+    // À la demi-heure, « a » aurait encore passé en face si on ne l'avait pas coupé.
+    assert p[1].journal[1].titre == "a" && doublon(p, t) == .None
+}
+
+test "un seul titre : le même sur les deux antennes, plutôt qu'une antenne vide ; à deux, chacune le sien" {
+    let un = Catalogue.nouveau(titres(1, 1))
+    let deux = Catalogue.nouveau(titres(2, 1))
+    let p = paire(7)
+    avancer(mut p, un, .{}, T0)?
+    for x in p { assert defaut(x.journal, un, .{}, T0) == .None }
+    assert planifier(p, un, .{}, T0)?.all({ x => x.est_vide() })
+    // Le deuxième titre arrive : on ne coupe personne, et la suite se démêle au programme suivant.
+    let t = T0 + 60_000
+    let plans = avancer(mut p, deux, .{}, t)?
+    assert plans.all({ x => x.couper_a is .None })
+    for x in p { assert defaut(x.journal, deux, .{}, t) == .None }
+    assert doublon(p, p[0].journal[0].fin_ms) == .None
+    assert planifier(p, deux, .{}, t)?.all({ x => x.est_vide() })
+    // Il repart : le doublon revient, l'antenne reste pleine.
+    avancer(mut p, un, .{}, t + 60_000)?
+    for x in p { assert defaut(x.journal, un, .{}, t + 60_000) == .None }
+}
+
+test "des films de onze heures à côté de courts de vingt minutes" {
+    let liste = [long(i, 660) for i in 0..3u64]
+    for i in 3..12u64 { liste.push(long(i, 20)) }
+    let c = Catalogue.nouveau(liste)
+    for graine in 0..60u64 {
+        let p = paire(graine)
+        let t = T0
+        for _k in 0..40u64 {
+            avancer(mut p, c, .{}, t)?
+            for x in p { assert defaut(x.journal, c, .{}, t) == .None }
+            t += 7 * HEURE_MS
+        }
+        assert doublon(p, 0) == .None && cycle_casse(p) == .None && !enchaine(p)
+    }
+}
+
+test "une version d'avant prolonge la première sans voir la seconde : au retour, la suite se démêle sans couper personne" {
+    let c = Catalogue.nouveau(titres(6, 1))
+    let croises: u64 = 0
+    for graine in 0..200u64 {
+        let p = paire(graine)
+        avancer(mut p, c, .{}, T0)?
+        let t = T0 + 9 * HEURE_MS
+        planifier_seule(p[0].journal, c, graine, .{}, t)?.appliquer(mut p[0].journal)
+        if doublon(p, t) is .Some(_) { croises += 1 }
+        let plans = avancer(mut p, c, .{}, t)?
+        assert plans.all({ x => x.couper_a is .None && !x.reprise })
+        for x in p { assert defaut(x.journal, c, .{}, t) == .None }
+        // Ce qui passe déjà à cette minute va au bout.
+        let .Some(i) = a_l_antenne(p[0].journal, t) else { assert false; return }
+        assert doublon(p, p[0].journal[i].fin_ms) == .None
+    }
+    assert croises > 10
+}
+
+/// La vie d'une paire : le temps avance, saute ou recule ; des titres, courts ou très longs, entrent et sortent. Après chaque passage
+/// tout ce qui est promis doit tenir. `n` : le nombre de titres au départ.
+priv fn vie(mut t: std.Tape, n: u64, pas: u64) -> bool {
+    let p = paire(t.draw<u64>() / 2)
+    let eps = t.uint_span(1, 4)
+    let longs = t.pick(3) == 0
+    let presents: Vec<u64> = [i for i in 0..n]
+    let neuf = n
+    let maintenant = T0
+    // Depuis quand la paire a toujours eu au moins deux titres.
+    let a_deux: Option<i64> = .None
+    let ok = true
+    for _k in 0..pas {
+        match t.pick(9) {
+            0 | 1 | 2 | 3 => maintenant += t.int_span(0, 5 * HEURE_MS),
+            4 => maintenant += t.int_span(0, 9 * 24 * HEURE_MS),
+            5 => maintenant -= t.int_span(0, 2 * 24 * HEURE_MS),
+            6 => { presents.push(neuf); neuf += 1 },
+            7 => if !presents.is_empty() { let _ = presents.remove(t.pick(presents.len())) ?? 0 },
+            _ => {},
+        }
+        let liste: Vec<Titre> = [if longs && i % 5 == 0 { long(i, 400 + i % 300) } else { titre_essai(i, eps) } for i in presents]
+        let c = Catalogue.nouveau(liste)
+        let avant = [x.journal.clone() for x in p]
+        let .Ok(plans) = (try avancer(mut p, c, .{}, maintenant)) else {
+            // Un refus, et un seul : plus rien à diffuser. Rien n'a bougé.
+            if c.nombre() != 0 || p[0].journal != avant[0] || p[1].journal != avant[1] { ok = false }
+            a_deux = .None
+            continue
+        }
+        for i in 0..2u64 {
+            if defaut(p[i].journal, c, .{}, maintenant) is .Some(d) { t.show("défaut", d); ok = false }
+            // Ce qui est passé ne se réécrit pas, sauf la fin de celui qu'on coupe.
+            for k in 0..avant[i].len() {
+                if avant[i][k].fin_ms <= maintenant && p[i].journal[k] != avant[i][k] { t.show("passé réécrit", avant[i][k]); ok = false }
+            }
+            if plans[i].couper_a is .Some(_) && !plans[i].ajouts[0].debut_ms.eq(maintenant) { ok = false }
+        }
+        if cycle_casse(p) is .Some(d) { t.show("cycle", d); ok = false }
+        if c.nombre() < 2 { a_deux = .None } else {
+            // Ce qui passait déjà en double quand le deuxième titre est arrivé va au bout.
+            if a_deux is .None {
+                let .Some(i) = a_l_antenne(p[0].journal, maintenant) else { return false }
+                let .Some(j) = a_l_antenne(p[1].journal, maintenant) else { return false }
+                a_deux = .Some(std.num.max(p[0].journal[i].fin_ms, p[1].journal[j].fin_ms))
+            }
+            if a_deux is .Some(d) && doublon(p, std.num.max(d, maintenant)) is .Some(x) { t.show("en double", x); ok = false }
+        }
+        match (try planifier(p, c, .{}, maintenant)) {
+            .Ok(q) => if q.any({ x => !x.est_vide() }) { t.show("second passage", q); ok = false },
+            .Err(_) => ok = false,
+        }
+        if !ok { return false }
+    }
+    ok
+}
+
+test "propriété : la paire tient ses promesses quoi qu'il arrive, à partir de 0, 1, 2 ou 3 titres" {
+    verify.property(seed: 31, trials: 400) { mut t => let n = t.pick(4); vie(mut t, n, 30) }
+}
+
+test "propriété : la paire tient ses promesses quoi qu'il arrive, avec 32 ou 50 titres" {
+    verify.property(seed: 32, trials: 120) { mut t => let n = if t.pick(2) == 0 { 32u64 } else { 50u64 }; vie(mut t, n, 30) }
+}
+
+test "propriété : la paire tient ses promesses quoi qu'il arrive, avec 1600 titres" {
+    verify.property(seed: 33, trials: 6) { mut t => vie(mut t, 1600, 20) }
+}
+
+/// Des mois sans que rien ne bouge : chaque cycle passe tous les titres une fois, à deux, et rien ne revient avant un demi-catalogue.
+test "propriété : au long cours, un titre une fois par cycle, et un demi-catalogue entre deux passages" {
+    verify.property(seed: 34, trials: 40) { mut t =>
+        let n = [3u64, 4, 7, 32, 50][t.pick(5)]
+        let c = Catalogue.nouveau(titres(n, t.uint_span(1, 4)))
+        let p = paire(t.draw<u64>() / 2)
+        let maintenant = T0
+        for _k in 0..60u64 {
+            if (try avancer(mut p, c, .{}, maintenant)) is .Err(_) { return false }
+            maintenant += t.int_span(1, 20 * HEURE_MS)
+        }
+        let f = melanger(p, 0)
+        let ok = cycle_casse(p) is .None && doublon(p, 0) is .None && !enchaine(p) && plus_petit_ecart(f) >= ecart_minimal(n)
+        let par_cycle: Map<u64, u64> = Map.new()
+        let dernier: u64 = 0
+        for x in f {
+            par_cycle.update_or_insert(x.1.cycle, { => 1u64 }, { mut k => k += 1 })
+            dernier = std.num.max(dernier, x.1.cycle)
+        }
+        // Avec si peu de titres, celui qui passe sur l'autre antenne peut sauter un tour.
+        for i in 1..dernier - 1 { if n > 7 && (par_cycle.lookup(i) ?? 0) != n { t.show("cycle incomplet", i); ok = false } }
+        ok
+    }
+}
+
+test "propriété : l'heure des passages ne change pas la grille de la paire" {
+    verify.property(seed: 35, trials: 60) { mut t =>
+        let graine = t.draw<u64>() / 2
+        let c = Catalogue.nouveau(titres(t.uint_span(1, 30), t.uint_span(1, 5)))
+        let a = paire(graine)
+        let b = paire(graine)
+        let fin = T0 + 40 * HEURE_MS
+        let ta = T0
+        while ta < fin {
+            if (try avancer(mut a, c, .{}, ta)) is .Err(_) { return false }
+            ta += t.int_span(1, 11 * HEURE_MS)
+        }
+        let tb = T0
+        while tb < fin {
+            if (try avancer(mut b, c, .{}, tb)) is .Err(_) { return false }
+            tb += HEURE_MS
+        }
+        let ok = true
+        for i in 0..2u64 {
+            let n = std.num.min<u64>(a[i].journal.len(), b[i].journal.len())
+            if n < 30 || a[i].journal[0..n] != b[i].journal[0..n] { ok = false }
+        }
+        ok
+    }
+}

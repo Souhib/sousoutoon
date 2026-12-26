@@ -1,7 +1,8 @@
-/// La grille d'une chaîne : une suite de programmes collés l'un à l'autre.
+/// La grille des chaînes d'une catégorie : pour chacune, une suite de programmes collés l'un à l'autre. Elles puisent dans le
+/// même catalogue et se partagent chaque cycle, donc elles se prévoient ensemble.
 ///
-/// Le journal des programmes est la SEULE source de vérité. La mémoire du tirage se reconstruit en
-/// le relisant : redémarrer, annuler des programmes à venir ou reprendre après une panne ne peut pas
+/// Les journaux des programmes sont la SEULE source de vérité. Le tirage se recalcule en les
+/// relisant : redémarrer, annuler des programmes à venir ou reprendre après une panne ne peut pas
 /// désaccorder la grille et le tirage, puisqu'il n'y a pas deux états.
 ///
 /// Toutes les heures sont des millisecondes UTC depuis 1970.
@@ -41,7 +42,7 @@ pub enum Refus {
     HorlogeFausse,
 }
 
-/// Ce qu'il faut changer au journal, à écrire en une seule transaction.
+/// Ce qu'il faut changer au journal d'une chaîne.
 @derive(Eq, Show)
 pub struct Plan {
     /// Effacer les programmes de rang supérieur ou égal, s'il y en a.
@@ -56,25 +57,8 @@ pub struct Plan {
 
 pub fn Plan.est_vide(p: Plan) -> bool { p.effacer_depuis is .None && p.couper_a is .None && p.ajouts.is_empty() }
 
-/// La mémoire du tirage : les titres passés, et pour chaque titre ses épisodes passés.
-@derive(Eq)
-pub struct Memoire { pub titres: Cycle, pub items: Map<str, Cycle> }
-
-pub fn Memoire.vide() -> Memoire { Memoire { titres: Cycle.default(), items: Map.new() } }
-
-/// Note un programme passé ou prévu.
-pub fn Memoire.noter(mut m: Memoire, p: Programme) {
-    m.titres.noter(p.titre, p.cycle)
-    let i = m.items.ensure_default(p.titre.clone())
-    m.items.with_value_mut(i) { mut c => c.noter(p.item, p.cycle_item) }
-}
-
-/// Reconstruit la mémoire en relisant le journal.
-pub fn Memoire.relire(journal: [Programme]) -> Memoire {
-    let m = Memoire.vide()
-    for p in journal { m.noter(p) }
-    m
-}
+/// Une chaîne : sa graine, tirée une fois pour toutes, et son journal, trié par rang.
+pub struct Chaine { pub graine: u64, pub journal: Vec<Programme> }
 
 /// Rang dans `journal` du programme à l'antenne à l'instant `t`. Recherche dichotomique : le journal
 /// d'une année tient en quinze comparaisons.
@@ -88,29 +72,184 @@ pub fn a_l_antenne(journal: [Programme], t: i64) -> Option<u64> {
     if bas == 0 || journal[bas - 1].fin_ms <= t { .None } else { .Some(bas - 1) }
 }
 
-/// Tire le programme de rang `seq`. L'aléa ne dépend que de la graine de la chaîne et du rang : pas
-/// d'état de générateur à sauvegarder, et retirer un rang annulé redonne le même tirage.
-priv fn tirer_programme(m: Memoire, c: Catalogue, graine: u64, seq: u64, debut_ms: i64) -> Option<Programme> {
-    let alea = std.rand.seeded(std.rand.splitmix_word(graine, seq))
-    let .Some(titre) = m.titres.tirer(c.ids, mut alea) else { return .None }
-    let .Some(rang) = c.ids.find_index({ id => id == titre.id }) else { return .None }
-    let choix = if m.items.get_view(titre.id) is .Some(deja) {
-        deja.tirer(c.diffusables[rang], mut alea)
-    } else {
-        Cycle.default().tirer(c.diffusables[rang], mut alea)
+/// Une chaîne pendant qu'on la prévoit : les `gardes` premiers programmes de son journal, puis les ajouts.
+priv struct Suite {
+    gardes: u64,
+    ajouts: Vec<Programme>,
+    /// Le rang, dans cette suite, de ce qui passe maintenant. Égal à `gardes` : ce sera le premier ajout.
+    en_cours: u64,
+    /// La fin du dernier programme : là commence le prochain.
+    fin_ms: i64,
+    couper_a: Option<i64>,
+    reprise: bool,
+}
+
+/// Ce qui reste bon dans un journal, tant qu'on ne regarde que lui.
+priv fn garder(journal: [Programme], c: Catalogue, maintenant_ms: i64) -> Suite {
+    let s = Suite { gardes: 0, ajouts: [], en_cours: 0, fin_ms: maintenant_ms, couper_a: .None, reprise: false }
+    let .Some(i) = a_l_antenne(journal, maintenant_ms) else {
+        s.reprise = true
+        while s.gardes < journal.len() && journal[s.gardes].debut_ms <= maintenant_ms { s.gardes += 1 }
+        s.en_cours = s.gardes
+        return s
     }
-    let .Some(item) = choix else { return .None }
-    let .Some(duree) = c.duree(item.id) else { return .None }
+    if !c.peut_finir(journal[i].item) {
+        // Son fichier n'existe plus. S'il commence à l'instant, il n'a jamais été diffusé.
+        let entame = journal[i].debut_ms < maintenant_ms
+        s.gardes = if entame { i + 1 } else { i }
+        s.couper_a = if entame { .Some(maintenant_ms) } else { .None }
+        s.en_cours = s.gardes
+        return s
+    }
+    s.en_cours = i
+    s.gardes = i + 1
+    while s.gardes < journal.len() {
+        let p = journal[s.gardes]
+        let duree = c.duree(p.item) ?? -1
+        if p.debut_ms != journal[s.gardes - 1].fin_ms || duree != p.fin_ms - p.debut_ms { break }
+        s.gardes += 1
+    }
+    s.fin_ms = journal[s.gardes - 1].fin_ms
+    s
+}
+
+/// Ne garde rien à partir du rang `k`, qui est à venir.
+priv fn raccourcir(mut s: Suite, journal: [Programme], k: u64) {
+    s.gardes = k
+    s.fin_ms = journal[k - 1].fin_ms
+}
+
+/// Le premier programme à venir qui commencerait pendant que son titre passe sur une autre chaîne : la chaîne et le rang.
+/// On n'en prévoit jamais. Il en vient d'un catalogue qui n'avait qu'un titre, ou d'une version d'avant les deux chaînes,
+/// remise en service quelque temps, qui a prolongé la première sans regarder la seconde.
+priv fn premier_doublon(chaines: [Chaine], suites: [Suite]) -> Option<(u64, u64)> {
+    let trouve: Option<(u64, u64)> = .None
+    let debut_ms = std.i64.MAX
+    for i in 0..chaines.len() {
+        for k in suites[i].en_cours + 1..suites[i].gardes {
+            let p = chaines[i].journal[k]
+            if p.debut_ms >= debut_ms { break }
+            for j in 0..chaines.len() {
+                if j == i { continue }
+                for q in chaines[j].journal[suites[j].en_cours..suites[j].gardes] {
+                    // À la même heure, la première chaîne garde le sien.
+                    let avant = q.debut_ms < p.debut_ms || (q.debut_ms == p.debut_ms && j < i)
+                    if avant && q.fin_ms > p.debut_ms && q.titre == p.titre {
+                        trouve = .Some((i, k))
+                        debut_ms = p.debut_ms
+                    }
+                }
+            }
+        }
+    }
+    trouve
+}
+
+/// Un programme, rangé parmi ceux de toutes les chaînes. `item` : son rang dans son titre.
+@derive(Copy)
+priv struct Marque { debut_ms: i64, chaine: u64, fin_ms: i64, titre: Trace, item: Trace }
+
+priv fn marquer(p: Programme, chaine: u64, c: Catalogue) -> Marque {
+    let titre = c.rangs.lookup(p.titre) ?? PARTI
+    let item = if c.places.lookup(p.item) is .Some(l) && l.titre == titre { l.rang } else { PARTI }
+    Marque {
+        debut_ms: p.debut_ms, chaine, fin_ms: p.fin_ms,
+        titre: Trace { rang: titre, cycle: p.cycle }, item: Trace { rang: item, cycle: p.cycle_item },
+    }
+}
+
+/// Par heure de début ; à la même heure, dans l'ordre des chaînes, qui est celui où l'on tire.
+priv fn est_avant(m: Marque, debut_ms: i64, chaine: u64) -> bool { m.debut_ms < debut_ms || (m.debut_ms == debut_ms && m.chaine < chaine) }
+
+/// Tout ce qu'on garde, sur toutes les chaînes.
+priv fn relire(chaines: [Chaine], suites: [Suite], c: Catalogue) -> Vec<Marque> {
+    let f: Vec<Marque> = []
+    for i in 0..chaines.len() {
+        for p in chaines[i].journal[0..suites[i].gardes] {
+            let m = marquer(p, i, c)
+            // Celui qu'on coupe libère son titre maintenant, pas à l'heure prévue.
+            m.fin_ms = std.num.min(m.fin_ms, suites[i].fin_ms)
+            f.push(m)
+        }
+    }
+    f.sort_by { a, b => if est_avant(a, b.debut_ms, b.chaine) { .Less } else if est_avant(b, a.debut_ms, a.chaine) { .Greater } else { .Equal } }
+    f
+}
+
+/// Les titres qu'une chaîne peut lancer à `debut_ms` sans qu'une autre les passe en même temps, même si l'on en tire le plus
+/// long épisode.
+priv fn libres(f: [Marque], c: Catalogue, chaine: u64, debut_ms: i64) -> Vec<bool> {
+    let l: Vec<bool> = [true for _i in 0..c.nombre()]
+    for m in f {
+        if m.chaine == chaine || m.fin_ms <= debut_ms || m.titre.rang == PARTI { continue }
+        if m.debut_ms < debut_ms + c.longueurs[m.titre.rang] { l[m.titre.rang] = false }
+    }
+    l
+}
+
+/// Les titres qu'une chaîne qui naît laisse à celle qui tourne déjà : ce que celle-ci passe et tout ce qu'elle a de prévu. À la
+/// naissance seulement : reprise à chaque prolongement, la règle ferait dépendre la grille du moment où on la prévoit.
+priv fn reserves(chaines: [Chaine], suites: [Suite], c: Catalogue, chaine: u64) -> Vec<bool> {
+    let l: Vec<bool> = [false for _i in 0..c.nombre()]
+    if suites[chaine].gardes > 0 { return l }
+    for j in 0..chaines.len() {
+        for p in chaines[j].journal[suites[j].en_cours..suites[j].gardes] { if c.rangs.lookup(p.titre) is .Some(r) { l[r] = true } }
+    }
+    l
+}
+
+/// Tire le programme de rang `seq`, pour le glisser à `place`. L'aléa ne dépend que de la graine de la chaîne et du rang : pas
+/// d'état de générateur à sauvegarder, et retirer un rang annulé redonne le même tirage.
+priv fn tirer_programme(
+    f: [Marque], place: u64, c: Catalogue, permis: [bool], reserves: [bool], chaine: u64, graine: u64, seq: u64, debut_ms: i64,
+) -> Option<Programme> {
+    let alea = std.rand.seeded(std.rand.splitmix_word(graine, seq))
+    let titres: Vec<Trace> = [m.titre for m in f]
+    let precedent = PARTI
+    for m in f[0..place] { if m.chaine == chaine { precedent = m.titre.rang } }
+    let .Some(titre) = tirer(titres, place, c.nombre(), permis, reserves, precedent, mut alea) else { return .None }
+    // Le cycle des épisodes d'un titre est partagé lui aussi : on regarde ses passages sur toutes les chaînes.
+    let items: Vec<Trace> = [m.item for m in f if m.titre.rang == titre.rang]
+    let avant: Vec<Trace> = [m.item for m in f[0..place] if m.titre.rang == titre.rang]
+    let choix = c.diffusables[titre.rang]
+    let tous: Vec<bool> = [true for _i in 0..choix.len()]
+    let aucun: Vec<bool> = [false for _i in 0..choix.len()]
+    let .Some(item) = tirer(items, avant.len(), choix.len(), tous, aucun, PARTI, mut alea) else { return .None }
+    let id = choix[item.rang].clone()
+    let .Some(duree) = c.duree(id) else { return .None }
     .Some(Programme {
         seq, debut_ms, fin_ms: debut_ms + duree,
-        titre: titre.id.clone(), item: item.id.clone(), cycle: titre.cycle, cycle_item: item.cycle,
+        titre: c.ids[titre.rang].clone(), item: id, cycle: titre.cycle, cycle_item: item.cycle,
     })
 }
 
-/// Calcule ce qu'il faut changer pour que la chaîne ait de quoi diffuser à partir de `maintenant_ms`.
+/// A-t-elle encore besoin de programmes ? `but_ms` : l'horizon.
+priv fn manque(s: Suite, but_ms: i64, pol: Politique) -> bool {
+    s.fin_ms < but_ms || s.gardes + s.ajouts.len() < s.en_cours + 1 + pol.minimum
+}
+
+/// La chaîne qui finit la première ; à égalité, la première.
+priv fn plus_courte(suites: [Suite]) -> u64 {
+    let i: u64 = 0
+    for k in 1..suites.len() { if suites[k].fin_ms < suites[i].fin_ms { i = k } }
+    i
+}
+
+/// Calcule ce qu'il faut changer pour que les chaînes d'une catégorie aient de quoi diffuser à partir de `maintenant_ms`.
+/// Rend un plan par chaîne, à écrire tous en une seule transaction.
 ///
-/// `journal` est trié par rang. Un journal déjà bon donne un plan vide : on peut appeler cette
-/// fonction toutes les minutes. Cas particuliers :
+/// Des journaux déjà bons donnent des plans vides : on peut appeler cette fonction toutes les minutes. Ce qui tient toujours :
+///
+/// - **Jamais le même titre sur deux chaînes en même temps**, sauf s'il y a moins de titres que de chaînes : mieux vaut un doublon
+///   qu'une antenne vide.
+/// - **C'est toujours la chaîne qui finit la première qui tire**, et l'on prolonge les deux tant qu'il en manque à une. Les
+///   tirages se suivent donc dans l'ordre des heures, et la grille ne dépend pas du moment où l'on a appelé.
+/// - Une chaîne qui naît ou se refait tire au milieu de ce que l'autre a déjà prévu, et ne le dérange pas. Si l'autre occupe tous les
+///   titres à ce moment-là (cela demande un catalogue minuscule : cinq titres au plus dans les essais), alors seulement on refait
+///   aussi sa suite.
+/// - Une chaîne qui naît à côté d'une autre ne reprend rien de ce que celle-ci a prévu, tant qu'un autre titre est à l'écart voulu.
+///
+/// Cas particuliers :
 ///
 /// - **Panne** plus longue que l'horizon : la chaîne reprend maintenant, avec le programme qui suit
 ///   dans le cycle. On ne fabrique pas les jours manqués : ce serait user des dizaines de titres que
@@ -120,55 +259,53 @@ priv fn tirer_programme(m: Memoire, c: Catalogue, graine: u64, seq: u64, debut_m
 /// - **Titre retiré** de Jellyfin : la grille est refaite à partir de sa première apparition à venir.
 ///   S'il est à l'antenne, il est coupé et le suivant commence, sauf si son fichier se lit encore
 ///   (`Catalogue.laisser_finir`) : on ne coupe pas pour un simple changement de catalogue.
-pub fn planifier(
-    journal: [Programme], c: Catalogue, graine: u64, pol: Politique, maintenant_ms: i64,
-) -> Plan fails { Refus } {
+pub fn planifier(chaines: [Chaine], c: Catalogue, pol: Politique, maintenant_ms: i64) -> Vec<Plan> fails { Refus } {
     if maintenant_ms < HORLOGE_MIN_MS { fail .HorlogeFausse }
     if c.nombre() == 0 { fail .CatalogueVide }
 
-    let gardes: u64 = 0            // programmes conservés
-    let debut = maintenant_ms      // début du prochain ajout
-    let a_venir: u64 = 0           // programmes conservés après celui en cours
-    let couper_a: Option<i64> = .None
-    let reprise = false
-    if a_l_antenne(journal, maintenant_ms) is .Some(i) {
-        gardes = i + 1
-        if !c.peut_finir(journal[i].item) {
-            // Son fichier n'existe plus. S'il commence à l'instant, il n'a jamais été diffusé.
-            if journal[i].debut_ms == maintenant_ms { gardes = i } else { couper_a = .Some(maintenant_ms) }
-        } else {
-            while gardes < journal.len() {
-                let p = journal[gardes]
-                let duree = c.duree(p.item) ?? -1
-                if p.debut_ms != journal[gardes - 1].fin_ms || duree != p.fin_ms - p.debut_ms { break }
-                gardes += 1
+    let suites: Vec<Suite> = []
+    for x in chaines { suites.push(garder(x.journal, c, maintenant_ms)) }
+    let assez = c.nombre() >= chaines.len()
+    while assez && premier_doublon(chaines, suites) is .Some((i, k)) { raccourcir(mut suites[i], chaines[i].journal, k) }
+
+    let but_ms = maintenant_ms + pol.horizon_ms
+    if suites.any({ s => manque(s, but_ms, pol) }) {
+        let f = relire(chaines, suites, c)
+        while suites.any({ s => manque(s, but_ms, pol) }) {
+            let i = plus_courte(suites)
+            let debut_ms = suites[i].fin_ms
+            let permis = libres(f, c, i, debut_ms)
+            if !permis.contains(true) {
+                if assez {
+                    // Il ne restera que ce qui passe à cet instant sur les autres : il y a plus de titres que cela.
+                    for j in 0..chaines.len() {
+                        let k = suites[j].gardes
+                        while k > 0 && chaines[j].journal[k - 1].debut_ms > debut_ms { k -= 1 }
+                        if k < suites[j].gardes { raccourcir(mut suites[j], chaines[j].journal, k) }
+                    }
+                    f.retain { m => m.debut_ms <= debut_ms }
+                    permis = libres(f, c, i, debut_ms)
+                } else { permis = [true for _r in 0..c.nombre()] }
             }
-            debut = journal[gardes - 1].fin_ms
-            a_venir = gardes - 1 - i
+            let place = f.len()
+            while place > 0 && !est_avant(f[place - 1], debut_ms, i) { place -= 1 }
+            let seq = suites[i].ajouts.len() + (if suites[i].gardes == 0 { 0u64 } else { chaines[i].journal[suites[i].gardes - 1].seq + 1 })
+            let en_face = reserves(chaines, suites, c, i)
+            let .Some(p) = tirer_programme(f, place, c, permis, en_face, i, chaines[i].graine, seq, debut_ms) else { fail .CatalogueVide }
+            f.insert(place, marquer(p, i, c)) ?? ()
+            suites[i].fin_ms = p.fin_ms
+            suites[i].ajouts.push(move p)
         }
-    } else {
-        reprise = true
-        while gardes < journal.len() && journal[gardes].debut_ms <= maintenant_ms { gardes += 1 }
     }
 
-    let ajouts: Vec<Programme> = []
-    let but = maintenant_ms + pol.horizon_ms
-    if debut < but || a_venir < pol.minimum {
-        let m = Memoire.relire(journal[0..gardes])
-        let seq = if gardes == 0 { 0u64 } else { journal[gardes - 1].seq + 1 }
-        // Après une coupure ou une reprise, le premier ajout est à l'antenne : il ne compte pas
-        // parmi les programmes à venir.
-        let voulus = pol.minimum + (if debut == maintenant_ms { 1u64 } else { 0u64 })
-        while debut < but || a_venir + ajouts.len() < voulus {
-            let .Some(p) = tirer_programme(m, c, graine, seq, debut) else { fail .CatalogueVide }
-            m.noter(p)
-            debut = p.fin_ms
-            seq += 1
-            ajouts.push(move p)
-        }
+    let plans: Vec<Plan> = []
+    for i in 0..chaines.len() {
+        let journal = chaines[i].journal
+        let s = suites[i]
+        let effacer_depuis: Option<u64> = if s.gardes < journal.len() { .Some(journal[s.gardes].seq) } else { .None }
+        plans.push(Plan { effacer_depuis, couper_a: s.couper_a, ajouts: s.ajouts.clone(), reprise: s.reprise })
     }
-    let effacer_depuis: Option<u64> = if gardes < journal.len() { .Some(journal[gardes].seq) } else { .None }
-    Plan { effacer_depuis, couper_a, ajouts, reprise }
+    plans
 }
 
 /// Applique un plan à un journal en mémoire, comme la transaction SQL l'applique en base.

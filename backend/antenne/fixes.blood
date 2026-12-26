@@ -1,10 +1,11 @@
-/// Les images fixes : une par chaîne toutes les dix secondes, prises là où en est le direct. Seulement
+/// Les images fixes : une par chaîne toutes les vingt secondes, prises là où en est le direct. Seulement
 /// si quelqu'un a la page ouverte.
 namespace antenne
 
-/// Cinq chaînes en dix secondes, chacune son tour.
+/// Dix chaînes en vingt secondes, chacune son tour.
 priv const PAS_MS: i64 = 2_000
-priv const EFFACER_APRES_MS: i64 = 60_000
+/// Pendant une partie, le tour des dix chaînes dure près de deux minutes (`PAS_PARTIE_MS`) : l'image doit tenir jusqu'à la suivante.
+priv const EFFACER_APRES_MS: i64 = 150_000
 
 /// Le temps de repos après une prise de `dure_ms`. On ne passe jamais plus de la moitié du temps dans
 /// ffmpeg, même s'il devient lent.

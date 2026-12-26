@@ -27,6 +27,15 @@ priv fn recus() -> Vec<(str, str)> needs { http.SseHub } {
     [(d.frame.event.clone(), d.frame.id.clone()) for d in http.SseHub.drain_pending()]
 }
 
+test "chaînes : dix, deux par catégorie, dans l'ordre du contrat, sans déplacer les cinq premières" {
+    let toutes = definitions()
+    assert toutes.map { d => d.id.clone() } == [
+        "series", "series-2", "animes", "animes-2", "dessins-animes", "dessins-animes-2", "films", "films-2", "spectacles", "spectacles-2",
+    ]
+    for c in categories() { assert antennes(c.id).all { id => definition(id) is .Some(d) && d.categorie == c.id && d.nom == c.nom } }
+    assert toutes[5].en_clair() == "Dessins animés 2" && toutes[5].numero == 2 && definition("films-3") is .None
+}
+
 test "état : l'abonné reçoit tout, puis les changements dans l'ordre, sans bavardage" {
     provide { http.SseHub.MemoryWithKey(cle_d_essai(), http.SseHubConfig {}) } {
         provide { Etat.EnMemoire(100) } {
@@ -36,7 +45,7 @@ test "état : l'abonné reçoit tout, puis les changements dans l'ordre, sans ba
             Etat.abonner(conn, 0)
             assert recus() == [("antenne", "101")]
             let .Some(a) = Etat.antenne(500) else { fail Faux { detail: "pas d'antenne" } }
-            assert a.chaines.len() == 5 && a.version == 101 && a.chaines[3].passages.len() == 12
+            assert a.chaines.len() == 10 && a.version == 101 && a.chaines[6].passages.len() == 12 && a.chaines[7].passages.is_empty()
 
             // La même grille, reposée : personne n'est dérangé.
             Etat.poser("films", suite_de("films", 20), 500)
@@ -56,14 +65,14 @@ test "état : l'abonné reçoit tout, puis les changements dans l'ordre, sans ba
     }
 }
 
-priv fn fixe_a(t: i64) -> Option<Fixe> needs { Etat } { if Etat.antenne(t) is .Some(a) { a.chaines[3].fixe.clone() } else { .None } }
+priv fn fixe_a(t: i64) -> Option<Fixe> needs { Etat } { if Etat.antenne(t) is .Some(a) { a.chaines[6].fixe.clone() } else { .None } }
 
 test "état : une image fixe disparaît avec son programme, ou quand elle est trop vieille" {
     provide { http.SseHub.MemoryWithKey(cle_d_essai(), http.SseHubConfig {}) } {
         provide { Etat.EnMemoire(0) } {
             let longue: Vec<EnGrille> = []
             for i in [0i64, 1, 2] {
-                let b = brut(i, i * 100_000, (i + 1) * 100_000)
+                let b = brut(i, i * 200_000, (i + 1) * 200_000)
                 longue.push(EnGrille { vu: passage_de("films", b, VIDE.clone()), brut: b, prep: "p" })
             }
             Etat.poser("films", longue, 0)
@@ -73,10 +82,11 @@ test "état : une image fixe disparaît avec son programme, ou quand elle est tr
             assert fixe_a(20) is .None
             Etat.poser_fixe("films", 0, f)
             assert fixe_a(20) == .Some(f.clone())
-            assert fixe_a(56_000) is .None
-            Etat.poser_fixe("films", 0, Fixe { url: "/fixes/films-99000.webp", prise_ms: 99_000, couleur: [0u8, 0u8, 0u8] })
-            assert Etat.avancer(100_000)
-            assert fixe_a(100_000) is .None
+            // Le tour des dix chaînes dure près de deux minutes pendant une partie : elle doit tenir jusqu'à la suivante.
+            assert fixe_a(115_000) is .Some(_) && fixe_a(146_000) is .None
+            Etat.poser_fixe("films", 0, Fixe { url: "/fixes/films-199000.webp", prise_ms: 199_000, couleur: [0u8, 0u8, 0u8] })
+            assert Etat.avancer(200_000)
+            assert fixe_a(200_000) is .None
         }
     }
 }
@@ -115,14 +125,14 @@ test "carnet : une séance n'ouvre qu'à sa personne, et les ennuis se lèvent" 
 }
 
 test "images fixes : le nom porte l'heure, la moitié du temps au plus, les vieilles s'effacent" {
-    assert heure_du_nom("dessins-animes-1735000000000.webp") == .Some(1_735_000_000_000)
+    assert heure_du_nom("dessins-animes-2-1735000000000.webp") == .Some(1_735_000_000_000)
     for mauvais in ["", "films.webp", "films-12.png", "x-.webp", "-.webp", "é-9é.webp"] { assert heure_du_nom(mauvais) is .None }
     assert repos(300, false) == 1_700 && repos(5_000, false) == 5_000
     assert repos(300, true) == 300 && repos(0, true) == 100
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/c/fixes")?
         for nom in ["films-10000.webp", "films-80000.webp", "reste.tmp"] { std.sys.Fs.write("/c/fixes/$nom", [])? }
-        effacer_les_vieilles(lieux_d_essai(), 100_000)
+        effacer_les_vieilles(lieux_d_essai(), 200_000)
         let restent = [f.name.clone() for f in std.sys.Fs.list("/c/fixes")?]
         assert restent == ["films-80000.webp"]
     }

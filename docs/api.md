@@ -8,7 +8,9 @@ Méthode inconnue : 405 `invalide`. Seul un corps de plus de 4 Kio répond en te
 ## Types
 
 ```ts
-type ChaineId = "series" | "animes" | "dessins-animes" | "films" | "spectacles";
+// Une catégorie est une bibliothèque ; une chaîne, une antenne. Chaque catégorie en a deux : la première porte son nom.
+type CategorieId = "series" | "animes" | "dessins-animes" | "films" | "spectacles";
+type ChaineId = CategorieId | `${CategorieId}-2`;
 
 interface Passage {
   seq: number;              // rang dans la chaîne ; +1 = programme suivant
@@ -32,13 +34,17 @@ interface Fixe { url: string; prise_ms: number; couleur: [number, number, number
 
 interface Chaine {
   id: ChaineId;
-  nom: string;
+  categorie: CategorieId;
+  numero: 1 | 2;            // son rang dans la catégorie
+  nom: string;              // celui de la catégorie, « Séries » pour les deux ; au site d'ajouter le numéro
   passages: Passage[];      // [0] = en ce moment, puis les 11 suivants
   spectateurs: number;      // vraies personnes, distinctes
   fixe: Fixe | null;
 }
 
-interface Antenne { maintenant_ms: number; version: number; chaines: Chaine[] } // toujours 5, ordre ci-dessus
+interface Antenne { maintenant_ms: number; version: number; chaines: Chaine[] }
+                            // toujours 10 : series, series-2, animes, animes-2, dessins-animes, dessins-animes-2,
+                            // films, films-2, spectacles, spectacles-2
 
 interface Reglages {
   langue: "vf" | "vo";
@@ -82,7 +88,7 @@ interface Seance {
 | POST | `/api/seances/{jeton}/fin` | 204, compatible `sendBeacon` (corps vide ou texte) |
 | GET | `/api/flux/{jeton}/liste.m3u8` | liste HLS VOD ; segments en `/flux/<jeton>/<n>.mp4` ou `.ts` |
 | GET | `/api/evenements` | SSE |
-| GET | `/api/health` | 200 `{ ok, base, grille }` ou 503 ; sans identité. `base` : elle a répondu il y a moins de 8 s ; `grille` : les cinq chaînes diffusent |
+| GET | `/api/health` | 200 `{ ok, base, grille }` ou 503 ; sans identité. `base` : elle a répondu il y a moins de 8 s ; `grille` : les dix chaînes diffusent |
 | GET | `/api/status` | état détaillé `{ release, uptime_s, verdict, problems: [{key,severity,message}], … }`, boucle locale ou admin |
 | GET | `/interne/flux` | pour Caddy seulement : 204 + `X-Flux-Fichier`, sinon 403/404/502/503 |
 
@@ -92,9 +98,10 @@ position ; ou demande dépassée par une plus récente de la même séance, à i
 `verdict` vaut `bon` ou `panne`. `problems` ne contient que ce qui demande quelqu'un : `jellyfin_muet`, `base_muette`,
 `catalogue_refuse` (la base refuse un élément de Jellyfin), `antenne_vide` (une chaîne n'a rien à l'antenne),
 `grille_courte` (moins de 6 h d'avance), `montage_absent`, `refus_suspendus` (des fichiers ne se lisent pas, mais la panne semble
-ailleurs : aucun n'est écarté), `conversions_saturees` (levé après 5 min de calme). Les titres sans
-épisode 1, ni hors-série qui en tienne lieu (`sans_episode`), et les fichiers écartés (`refuses`), qui peuvent attendre des mois, ont leurs propres listes
-`[{chaine, nom, detail}]`, à côté de `chaines` et `pages_ouvertes`.
+ailleurs : aucun n'est écarté), `conversions_saturees` (levé après 5 min de calme). Un message nomme une chaîne « Séries 2 », une
+bibliothèque « Séries ». Les titres sans épisode 1, ni hors-série qui en tienne lieu (`sans_episode`), et les fichiers écartés
+(`refuses`), qui peuvent attendre des mois, ont leurs propres listes `[{categorie, nom, detail}]`, à côté de `chaines` (dix, où `titres`
+compte ceux de la catégorie) et `pages_ouvertes`.
 
 ### Ouvrir une séance
 
@@ -127,7 +134,7 @@ l'écart d'horloge déduit de `maintenant_ms`.
 |---|---|
 | `antenne` | `Antenne` |
 | `chaine` | `Chaine`, à chaque changement de programme ou de grille |
-| `fixe` | `{ chaine, fixe: Fixe }` |
+| `fixe` | `{ chaine, fixe: Fixe }`, toutes les vingt secondes par chaîne ; plus vite au premier tour, plus lentement pendant une partie de jeu |
 | `spectateurs` | `{ chaine, spectateurs }` |
 
 ## Règles de choix des pistes

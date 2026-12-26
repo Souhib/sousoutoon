@@ -11,7 +11,7 @@ pub struct Config {
     pub admin: str,
     pub jellyfin: str,
     pub cle: str,
-    /// La bibliothèque de Jellyfin où chaque chaîne puise, par identifiant de chaîne.
+    /// La bibliothèque de Jellyfin de chaque catégorie, par identifiant de catégorie.
     pub bibliotheques: Map<str, str>,
     pub tailscaled: str,
     pub bd: str,
@@ -70,19 +70,19 @@ priv fn secret(nom: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Faux }
     lu
 }
 
-/// Les bibliothèques des cinq chaînes. Leurs identifiants changent d'un Jellyfin à l'autre : pas de valeur par défaut. Il les
-/// faut toutes, et différentes, car un élément n'a de place que dans une chaîne.
+/// Les bibliothèques des cinq catégories. Leurs identifiants changent d'un Jellyfin à l'autre : pas de valeur par défaut. Il les
+/// faut toutes, et différentes, car un élément n'a de place que dans une catégorie.
 priv fn bibliotheques() -> Map<str, str> needs { std.sys.Env } fails { Faux } {
     let toutes: Map<str, str> = Map.new()
     let vues: Map<str, str> = Map.new()
-    for d in definitions() {
-        let v = std.text.lower(exiger(d.reglage)?)
+    for c in categories() {
+        let v = std.text.lower(exiger(c.reglage)?)
         if v.len() != 32 || v.contains("-") || !est_identifiant(v) {
-            fail Faux { detail: "${d.reglage} : « $v » n'est pas un identifiant de bibliothèque Jellyfin (32 chiffres hexadécimaux)" }
+            fail Faux { detail: "${c.reglage} : « $v » n'est pas un identifiant de bibliothèque Jellyfin (32 chiffres hexadécimaux)" }
         }
-        if vues.lookup(v) is .Some(autre) { fail Faux { detail: "${d.reglage} : même bibliothèque que $autre" } }
-        let _ = vues.insert(v.clone(), d.reglage.clone())
-        let _ = toutes.insert(d.id.clone(), v)
+        if vues.lookup(v) is .Some(autre) { fail Faux { detail: "${c.reglage} : même bibliothèque que $autre" } }
+        let _ = vues.insert(v.clone(), c.reglage.clone())
+        let _ = toutes.insert(c.id.clone(), v)
     }
     toutes
 }

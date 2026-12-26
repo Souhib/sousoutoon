@@ -39,6 +39,11 @@ pub fn rafraichir(chaine: str, sel: str, l: Lieux) needs { Etat, sql.Db, std.sys
     Etat.poser(chaine, passages, depot.maintenant_ms())
 }
 
+/// Ce qu'on vient d'apprendre d'un fichier vaut pour les deux chaînes de sa catégorie : il peut être à la grille de chacune.
+pub fn rafraichir_la_categorie(categorie: str, sel: str, l: Lieux) needs { Etat, sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    for chaine in antennes(categorie) { rafraichir(chaine, sel, l)? }
+}
+
 /// L'heure `suivant` est-elle venue ? Plus loin que `pas`, c'est l'horloge de la machine qui a été corrigée en
 /// arrière : attendre qu'elle rattrape son erreur laisserait les chaînes vides tout ce temps.
 pub fn est_l_heure(t: i64, suivant: i64, pas: i64) -> bool { t >= suivant || suivant - t > pas }
@@ -64,19 +69,22 @@ priv fn menager_l_antenne(chaine: str, mut c: programmation.Catalogue, l: Lieux)
     }
 }
 
-/// Rend leur chance aux fichiers écartés dont l'heure est venue, puis prolonge la grille des cinq chaînes. Vrai
+/// Rend leur chance aux fichiers écartés dont l'heure est venue, puis prolonge la grille des dix chaînes. Vrai
 /// si la base a répondu.
 pub fn tour_grille(sel: str, l: Lieux) -> bool
     needs { Etat, Carnet, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio }
 {
     if !rouvrir_les_ecartes() { return false }
-    for d in definitions() {
+    for c in categories() {
+        let chaines = antennes(c.id)
         try {
-            let catalogue = depot.lire_catalogue(d.id)?
-            menager_l_antenne(d.id, mut catalogue, l)?
-            let plan = depot.entretenir(d.id, catalogue, POLITIQUE)?
-            if plan.couper_a is .Some(_) { dire("grille : ${d.id}, programme en cours retiré, on passe au suivant") }
-            rafraichir(d.id, sel, l)?
+            let catalogue = depot.lire_catalogue(c.id)?
+            for id in chaines { menager_l_antenne(id, mut catalogue, l)? }
+            let plans = depot.entretenir(chaines, catalogue, POLITIQUE)?
+            for i in 0..plans.len() {
+                if plans[i].couper_a is .Some(_) { dire("grille : ${chaines[i]}, programme en cours retiré, on passe au suivant") }
+            }
+            rafraichir_la_categorie(c.id, sel, l)?
         } catch {
             // Rien à diffuser pour l'instant : « grille_courte » le dira plus bas.
             programmation.Refus.CatalogueVide => continue,
@@ -94,8 +102,8 @@ pub fn tour_grille(sel: str, l: Lieux) -> bool
     let vides: Vec<str> = []
     for d in definitions() {
         let suite = Etat.passages(d.id)
-        if suite.is_empty() || suite[suite.len() - 1].vu.fin_ms - t < GRILLE_COURTE_MS { courtes.push(d.nom.clone()) }
-        if Etat.programme(d.id, .None, t) is .None { vides.push(d.nom.clone()) }
+        if suite.is_empty() || suite[suite.len() - 1].vu.fin_ms - t < GRILLE_COURTE_MS { courtes.push(d.en_clair()) }
+        if Etat.programme(d.id, .None, t) is .None { vides.push(d.en_clair()) }
     }
     if courtes.is_empty() { retablir("grille_courte") } else {
         alerter("grille_courte", "Moins de six heures de programmes d'avance : ${std.text.join(courtes, ", ")}.")
@@ -109,7 +117,7 @@ pub fn tour_grille(sel: str, l: Lieux) -> bool
 /// Une grosse perte n'est crue qu'au bout de six heures : le temps qu'on rebranche un disque.
 priv const DOUTE_MS: i64 = 21_600_000
 
-/// Ce qu'on retient d'une lecture du catalogue à l'autre. Les clés sont des chaînes.
+/// Ce qu'on retient d'une lecture du catalogue à l'autre. Les clés sont des catégories.
 pub struct Releve {
     /// Quand croire à une grosse perte, si elle est toujours là.
     priv doutes: Map<str, i64>,
@@ -123,9 +131,9 @@ pub fn Releve.vierge() -> Releve { Releve { doutes: Map.new(), hauts: Map.new(),
 
 /// À quoi comparer une lecture : au plus haut des six dernières heures. Une bibliothèque qui se vide en plusieurs fois
 /// passerait sinon inaperçue. `connus` : ce que la base en a aujourd'hui.
-priv fn Releve.plus_haut(mut r: Releve, chaine: str, connus: u64, t: i64) -> u64 {
-    if r.hauts.lookup(chaine) is .Some((n, quand)) && n > connus && !est_l_heure(t, quand + DOUTE_MS, DOUTE_MS) { return n }
-    r.hauts.insert(chaine.clone(), (connus, t))
+priv fn Releve.plus_haut(mut r: Releve, categorie: str, connus: u64, t: i64) -> u64 {
+    if r.hauts.lookup(categorie) is .Some((n, quand)) && n > connus && !est_l_heure(t, quand + DOUTE_MS, DOUTE_MS) { return n }
+    r.hauts.insert(categorie.clone(), (connus, t))
     connus
 }
 
@@ -136,37 +144,37 @@ pub fn tour_catalogue(a: Acces, mut releve: Releve) -> bool needs { Carnet, http
     let muettes: Vec<str> = []
     let refusees: Vec<str> = []
     // Une bibliothèque malade n'empêche pas de lire les autres.
-    for d in definitions() {
-        let lu = lire_bibliotheque(a, d) catch {
+    for c in categories() {
+        let lu = lire_bibliotheque(a, c) catch {
             e => {
-                muettes.push("${d.nom}, $e")
+                muettes.push("${c.nom}, $e")
                 continue
             },
         }
         try {
             // Les fichiers, pas les titres : Jellyfin peut garder toutes ses séries et en avoir perdu les épisodes.
             let t = depot.maintenant_ms()
-            let avant = releve.plus_haut(d.id, depot.nombre_de_fichiers(d.id)?.to_u64(), t)
+            let avant = releve.plus_haut(c.id, depot.nombre_de_fichiers(c.id)?.to_u64(), t)
             let apres = lu.fiches.len()
-            let doute = releve.doutes.lookup(d.id)
+            let doute = releve.doutes.lookup(c.id)
             let durable = if doute is .Some(quand) { est_l_heure(t, quand, DOUTE_MS) } else { false }
             if apres == 0 { bon = false }
             if !credible(avant, apres, durable) {
-                if apres > 0 && doute is .None { releve.doutes.insert(d.id.clone(), t + DOUTE_MS) }
-                if apres == 0 || doute is .None { dire("catalogue : ${d.id} passe de $avant à $apres fichiers, l'ancien est gardé") }
+                if apres > 0 && doute is .None { releve.doutes.insert(c.id.clone(), t + DOUTE_MS) }
+                if apres == 0 || doute is .None { dire("catalogue : ${c.id} passe de $avant à $apres fichiers, l'ancien est gardé") }
                 continue
             }
             // On y croit parce qu'elle dure : c'est la nouvelle mesure, sans quoi la lecture suivante en douterait encore.
-            if durable { releve.hauts.insert(d.id.clone(), (apres, t)) }
-            let _ = releve.doutes.remove(d.id)
+            if durable { releve.hauts.insert(c.id.clone(), (apres, t)) }
+            let _ = releve.doutes.remove(c.id)
             let empreinte = nom_cache("catalogue", "${lu.titres}${lu.fiches}")
-            if releve.ecrits.lookup(d.id) == .Some(empreinte.clone()) { continue }
-            for nom in lu.ecartes { dire("catalogue : ${d.id}, « $nom » écarté, son texte porte un caractère nul") }
-            depot.enregistrer(d.id, lu.titres, lu.fiches)?
-            releve.ecrits.insert(d.id.clone(), empreinte)
-            dire("catalogue : ${d.id}, ${lu.titres.len()} titres, $apres fichiers")
+            if releve.ecrits.lookup(c.id) == .Some(empreinte.clone()) { continue }
+            for nom in lu.ecartes { dire("catalogue : ${c.id}, « $nom » écarté, son texte porte un caractère nul") }
+            depot.enregistrer(c.id, lu.titres, lu.fiches)?
+            releve.ecrits.insert(c.id.clone(), empreinte)
+            dire("catalogue : ${c.id}, ${lu.titres.len()} titres, $apres fichiers")
         } catch {
-            depot.Refusee { element } => refusees.push("${d.nom}, « $element »"),
+            depot.Refusee { element } => refusees.push("${c.nom}, « $element »"),
             e => {
                 base_en_panne(e)
                 bon = false

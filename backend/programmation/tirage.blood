@@ -1,70 +1,86 @@
-/// Tirage par cycles : dans un cycle, chaque titre passe une fois et une seule.
+/// Tirage par cycles : dans un cycle, chaque titre passe une fois et une seule, sur l'une ou l'autre des chaînes de sa
+/// catégorie.
 ///
-/// L'état ne contient que ce qui est PASSÉ, jamais ce qui reste à passer. Ce qui reste se recalcule
-/// à chaque tirage (catalogue moins passés) : un titre ajouté entre donc tout seul dans le cycle en
-/// cours, un titre retiré disparaît tout seul, et il n'y a aucune liste à resynchroniser.
+/// Rien n'est retenu d'un tirage à l'autre : tout se relit dans la suite des passages, passés ET déjà prévus, de toutes
+/// les chaînes, par heure de début. Un titre ajouté entre donc tout seul dans le cycle en cours, un titre retiré disparaît tout
+/// seul, et il n'y a aucune liste à resynchroniser. Ce qui tient toujours :
+///
+/// - un titre ne porte jamais deux fois le même numéro de cycle ;
+/// - sur une chaîne, les numéros ne redescendent pas. D'une chaîne à l'autre, si : quand l'une se refait au milieu de l'autre,
+///   elle puise déjà dans le cycle suivant pendant que l'autre finit l'ancien. Le dernier passage ne dit donc pas où l'on en est ;
+/// - deux passages d'un titre sont séparés d'un demi-catalogue, avant comme après. Quand c'est impossible (peu de titres, ou une
+///   chaîne refaite entre des passages déjà prévus), on prend le titre le plus loin de ses autres passages ;
+/// - une chaîne n'enchaîne pas deux fois le même titre tant qu'un autre convient. L'écart n'y suffit pas : pendant un programme très
+///   long, l'autre chaîne a pu passer la moitié du catalogue.
 namespace programmation
 
-/// Ce qui est passé, du plus ancien au plus récent.
-@derive(Eq, Show, Default)
-pub struct Cycle {
-    /// 0 tant que rien n'est passé, puis 1, 2, 3…
-    pub numero: u64 = 0,
-    /// Passés dans le cycle en cours.
-    pub vus: Vec<str> = [],
-    /// Passés dans le cycle précédent : sert à ne pas reprendre un titre trop vite.
-    pub precedents: Vec<str> = [],
-}
+/// Un passage, vu par le tirage : le rang de ce qui passe dans la liste où l'on tire, et son cycle.
+@derive(Copy, Eq, Show)
+pub struct Trace { pub rang: u64, pub cycle: u64 }
 
-/// Un choix : l'identifiant, et le cycle auquel il appartient.
-@derive(Eq, Show)
-pub struct Choix { pub id: str, pub cycle: u64 }
+/// Le rang de ce qui a quitté la liste depuis : il compte encore dans l'écart entre deux autres.
+pub const PARTI: u64 = std.u64.MAX
 
 /// Combien d'autres titres séparent au moins deux passages du même, pour un catalogue de `n`.
 /// La moitié : assez pour que rien ne revienne vite au changement de cycle, assez peu pour que
 /// l'ordre reste imprévisible. Vaut au moins 1 dès qu'il y a 2 titres.
 pub fn ecart_minimal(n: u64) -> u64 { n / 2 }
 
-/// Range un passage dans l'état. C'est la seule façon de le modifier : tirer puis noter, ou relire
-/// le journal et noter chaque ligne, donnent le même état.
-pub fn Cycle.noter(mut c: Cycle, id: str, numero: u64) {
-    if numero != c.numero {
-        c.precedents = std.mem.take(mut c.vus)
-        c.numero = numero
+/// Pour chacun des `n` rangs, combien de passages le sépareraient du sien le plus proche s'il passait à `place`. Au plus
+/// `ecart` : au-delà, peu importe.
+priv fn ecarts(passages: [Trace], place: u64, n: u64, ecart: u64) -> Vec<u64> {
+    let e: Vec<u64> = [ecart for _i in 0..n]
+    for k in 0..std.num.min(ecart, place) {
+        let r = passages[place - 1 - k].rang
+        if r < n { e[r] = std.num.min(e[r], k) }
     }
-    c.vus.push(id.clone())
+    for k in 0..std.num.min(ecart, passages.len() - place) {
+        let r = passages[place + k].rang
+        if r < n { e[r] = std.num.min(e[r], k) }
+    }
+    e
 }
 
-/// Les `ecart` derniers passages, sans remonter au-delà du cycle précédent.
-priv fn recents(c: Cycle, ecart: u64) -> Set<str> {
-    let r: Set<str> = Set.new()
-    let du_cycle = std.num.min<u64>(ecart, c.vus.len())
-    for i in c.vus.len() - du_cycle..c.vus.len() { r.insert(c.vus[i].clone()) }
-    let d_avant = std.num.min<u64>(ecart - du_cycle, c.precedents.len())
-    for i in c.precedents.len() - d_avant..c.precedents.len() { r.insert(c.precedents[i].clone()) }
-    r
+/// Lesquels des `n` rangs ont déjà leur passage dans ce cycle.
+priv fn vus_au_cycle(passages: [Trace], n: u64, cycle: u64) -> Vec<bool> {
+    let vus: Vec<bool> = [false for _i in 0..n]
+    for p in passages { if p.cycle == cycle && p.rang < n { vus[p.rang] = true } }
+    vus
 }
 
-/// Tire un identifiant de `catalogue` sans modifier l'état. `.None` si le catalogue est vide.
+/// Tire un des `n` rangs, pour le glisser à `place` dans `passages`. `libres` : ceux qu'on a le droit de tirer. `reserves` : ceux
+/// qu'on laisse à l'autre chaîne tant qu'il en reste un à l'écart voulu, quitte à changer de cycle. `precedent` : celui qui vient de
+/// finir sur cette chaîne, `PARTI` s'il n'y en a pas. `.None` si aucun n'est libre.
 ///
-/// Chaque titre restant a la même chance de sortir ; tirer ainsi sans remise revient à mélanger le
-/// cycle d'avance. Quand le cycle est fini, on en ouvre un autre.
-pub fn Cycle.tirer(c: Cycle, catalogue: [str], mut alea: std.rand.Rng) -> Option<Choix> {
-    if catalogue.len() == 0 { return .None }
-    let vus: Set<str> = Set.new()
-    for id in c.vus { vus.insert(id.clone()) }
-    let restants: Vec<u64> = [i for i in 0..catalogue.len() if !vus.contains(catalogue[i])]
-    let numero = if c.numero == 0 { 1u64 } else { c.numero }
-    if restants.is_empty() {
-        numero += 1
-        restants = [i for i in 0..catalogue.len()]
+/// Dans un cycle, chaque rang restant a la même chance de sortir ; tirer ainsi sans remise revient à mélanger le
+/// cycle d'avance. Quand un cycle n'a plus rien à donner, on passe au suivant.
+pub fn tirer(passages: [Trace], place: u64, n: u64, libres: [bool], reserves: [bool], precedent: u64, mut alea: std.rand.Rng) -> Option<Trace> {
+    // Le cycle en cours est le plus avancé de ceux qui ont commencé. Revenir en arrière rouvrirait de vieux cycles à
+    // chaque titre ajouté.
+    let en_cours: u64 = 1
+    for p in passages[0..place] { en_cours = std.num.max(en_cours, p.cycle) }
+    let dernier = en_cours
+    for p in passages[place..passages.len()] { dernier = std.num.max(dernier, p.cycle) }
+
+    // Sans autre chaîne, le cycle en cours suffit toujours : avec n titres au catalogue et v passés dans ce cycle, il reste au
+    // moins n - v candidats, et on en écarte au plus n/2 - v (les passés du cycle ne sont déjà plus candidats).
+    let ecart = ecart_minimal(n)
+    let e = ecarts(passages, place, n, ecart)
+    for sans_reserves in [true, false] {
+        for cycle in en_cours..dernier + 2 {
+            let vus = vus_au_cycle(passages, n, cycle)
+            let permis: Vec<u64> = [r for r in 0..n if libres[r] && r != precedent && !vus[r] && e[r] == ecart && !(sans_reserves && reserves[r])]
+            if !permis.is_empty() { return .Some(Trace { rang: permis[alea.below(permis.len())], cycle }) }
+        }
     }
 
-    // On écarte les titres passés il y a trop peu de temps. Il en reste toujours au moins un : avec
-    // n titres au catalogue et v passés dans ce cycle, il reste au moins n - v candidats, et on en
-    // écarte au plus n/2 - v (les passés du cycle ne sont déjà plus candidats).
-    let trop_tot = recents(c, ecart_minimal(catalogue.len()))
-    let permis: Vec<u64> = [i for i in restants if !trop_tot.contains(catalogue[i])]
-    if permis.is_empty() { return .None }
-    .Some(Choix { id: catalogue[permis[alea.below(permis.len())]].clone(), cycle: numero })
+    let mieux: Option<u64> = .None
+    for r in 0..n { if libres[r] && (mieux is .None || e[r] > (mieux ?? 0)) { mieux = .Some(e[r]) } }
+    let .Some(large) = mieux else { return .None }
+    let permis: Vec<u64> = [r for r in 0..n if libres[r] && e[r] == large]
+    if permis.len() > 1 { permis.retain { r => r != precedent } }
+    let rang = permis[alea.below(permis.len())]
+    let cycle = en_cours
+    while vus_au_cycle(passages, n, cycle)[rang] { cycle += 1 }
+    .Some(Trace { rang, cycle })
 }

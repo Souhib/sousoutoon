@@ -8,8 +8,8 @@ namespace antenne
 pub const SUJET: str = "antenne"
 /// Ce que le site montre : le programme en cours et les onze suivants.
 pub const VISIBLES: u64 = 12
-/// Une image fixe est effacée après 60 s : ne plus en donner l'adresse un peu avant.
-priv const FIXE_VALABLE_MS: i64 = 55_000
+/// Une image fixe est effacée après 150 s (fixes.blood) : ne plus en donner l'adresse un peu avant.
+priv const FIXE_VALABLE_MS: i64 = 145_000
 
 /// Un programme tel que le site le voit, et ce qu'on garde pour nous.
 @derive(Eq, Show)
@@ -20,8 +20,11 @@ pub struct EnGrille {
     pub prep: str,
 }
 
+/// La catégorie de sa chaîne, à qui appartient son fichier.
+pub fn EnGrille.categorie(p: EnGrille) -> str { if definition(p.vu.chaine) is .Some(d) { d.categorie } else { p.vu.chaine.clone() } }
+
 @derive(Eq, Show)
-priv struct Ecran { id: str, nom: str, passages: Vec<EnGrille>, spectateurs: u64, fixe: Option<Fixe> }
+priv struct Ecran { chaine: Definition, passages: Vec<EnGrille>, spectateurs: u64, fixe: Option<Fixe> }
 
 priv struct Memoire { ecrans: Vec<Ecran>, dernier: u64, grille_voulue: bool }
 
@@ -52,7 +55,10 @@ priv fn montrer(e: Ecran, t: i64) -> Chaine {
     let passages: Vec<Passage> = []
     for p in e.passages { if passages.len() < VISIBLES && p.vu.fin_ms > t { passages.push(p.vu.clone()) } }
     let fixe: Option<Fixe> = if e.fixe is .Some(f) && t - f.prise_ms < FIXE_VALABLE_MS { .Some(f.clone()) } else { .None }
-    Chaine { id: e.id.clone(), nom: e.nom.clone(), passages, spectateurs: e.spectateurs, fixe }
+    Chaine {
+        id: e.chaine.id.clone(), categorie: e.chaine.categorie.clone(), numero: e.chaine.numero, nom: e.chaine.nom.clone(),
+        passages, spectateurs: e.spectateurs, fixe,
+    }
 }
 
 priv fn complete(r: Memoire, t: i64) -> Antenne {
@@ -74,7 +80,7 @@ priv fn remplacer(etat: std.sync.Mutex<Memoire>, chaine: str, passages: [EnGrill
     etat.with { mut r =>
         let annonce: Option<str> = .None
         for e in mut r.ecrans {
-            if e.id != chaine { continue }
+            if e.chaine.id != chaine { continue }
             let avant = montrer(e, t)
             let tete = premier(e, t)
             e.passages = passages.to_vec()
@@ -114,7 +120,7 @@ priv fn photographier(etat: std.sync.Mutex<Memoire>, chaine: str, seq: i64, fixe
     etat.with { mut r =>
         let bonne = false
         for e in mut r.ecrans {
-            if e.id != chaine || premier(e, fixe.prise_ms) != .Some(seq) { continue }
+            if e.chaine.id != chaine || premier(e, fixe.prise_ms) != .Some(seq) { continue }
             e.fixe = .Some(fixe.clone())
             bonne = true
         }
@@ -126,10 +132,10 @@ priv fn compter_public(etat: std.sync.Mutex<Memoire>, par_chaine: Map<str, u64>)
     etat.with { mut r =>
         let annonces: Vec<str> = []
         for e in mut r.ecrans {
-            let n = par_chaine.lookup(e.id) ?? 0
+            let n = par_chaine.lookup(e.chaine.id) ?? 0
             if n == e.spectateurs { continue }
             e.spectateurs = n
-            annonces.push(std.json.encode(EvenementSpectateurs { chaine: e.id.clone(), spectateurs: n }))
+            annonces.push(std.json.encode(EvenementSpectateurs { chaine: e.chaine.id.clone(), spectateurs: n }))
         }
         for texte in annonces { annoncer(mut r, "spectateurs", texte) }
         !annonces.is_empty()
@@ -139,7 +145,7 @@ priv fn compter_public(etat: std.sync.Mutex<Memoire>, par_chaine: Map<str, u64>)
 priv fn trouver(etat: std.sync.Mutex<Memoire>, chaine: str, seq: Option<i64>, t: i64) -> Option<EnGrille> {
     etat.with { r =>
         for e in r.ecrans {
-            if e.id != chaine { continue }
+            if e.chaine.id != chaine { continue }
             for p in e.passages {
                 let bon = if seq is .Some(s) { p.vu.seq == s } else { p.vu.debut_ms <= t && t < p.vu.fin_ms }
                 if bon { return .Some(p.clone()) }
@@ -151,7 +157,7 @@ priv fn trouver(etat: std.sync.Mutex<Memoire>, chaine: str, seq: Option<i64>, t:
 
 priv fn suite(etat: std.sync.Mutex<Memoire>, chaine: str) -> Vec<EnGrille> {
     etat.with { r =>
-        for e in r.ecrans { if e.id == chaine { return e.passages.clone() } }
+        for e in r.ecrans { if e.chaine.id == chaine { return e.passages.clone() } }
         []
     }
 }
@@ -160,7 +166,7 @@ priv fn suite(etat: std.sync.Mutex<Memoire>, chaine: str) -> Vec<EnGrille> {
 /// démarrage à l'autre.
 priv fn memoire_vide(depart: u64) -> std.sync.Mutex<Memoire> {
     std.sync.Mutex.new(Memoire {
-        ecrans: [Ecran { id: d.id.clone(), nom: d.nom.clone(), passages: [], spectateurs: 0, fixe: .None } for d in definitions()],
+        ecrans: [Ecran { chaine: d.clone(), passages: [], spectateurs: 0, fixe: .None } for d in definitions()],
         dernier: depart,
         grille_voulue: true,
     })

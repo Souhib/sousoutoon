@@ -55,6 +55,35 @@ test "fond : la préparation regarde toutes les onze minutes si un fichier a cha
     }
 }
 
+test "images fixes : chacune des dix chaînes à son tour, vite au premier, puis une toutes les deux secondes" {
+    provide {
+        std.sys.Clock.Test, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.MemoryWithKey(cle_d_essai(), http.SseHubConfig {}),
+        Carnet.EnMemoire, AtelierFactice(true),
+    } {
+        provide { Etat.EnMemoire(0) } {
+            let t = depot.maintenant_ms()
+            for d in definitions() {
+                let b = brut(0, t, t + 3_600_000)
+                b.source = .Some(std.json.encode(source_d_essai("i0", 3_600_000)))
+                Etat.poser(d.id, [EnGrille { vu: passage_de(d.id, b, VIDE.clone()), brut: b, prep: "p" }], t)
+            }
+            let rang: u64 = 0
+            let balayage: i64 = 0
+            // Personne ne regarde : on ne photographie rien.
+            assert tour_de_fixes(lieux_d_essai(), mut rang, mut balayage) == 250 && rang == 0
+            Etat.abonner(http.ConnId { slot: 1, gen: 1 }, t)
+            for i in 0..10u64 {
+                assert tour_de_fixes(lieux_d_essai(), mut rang, mut balayage) == 100
+                let .Some(a) = Etat.antenne(t) else { fail Faux { detail: "pas d'antenne" } }
+                for k in 0..10u64 { assert a.chaines[k].fixe is .Some(_) == (k <= i) }
+            }
+            assert tour_de_fixes(lieux_d_essai(), mut rang, mut balayage) == 2_000
+            Carnet.noter_partie(true)
+            assert tour_de_fixes(lieux_d_essai(), mut rang, mut balayage) == 10_000
+        }
+    }
+}
+
 test "contrôle : le verdict d'un fichier remplacé entre-temps n'est pour personne" {
     provide {
         std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
@@ -68,7 +97,7 @@ test "contrôle : le verdict d'un fichier remplacé entre-temps n'est pour perso
             for id in ["a", "temoin"] { depot.poser_source(id, std.json.encode(source_d_essai(id, 5_400_000)))? }
             // Déjà raté une fois : le prochain mauvais verdict l'écarte.
             depot.compter_essai("a")?
-            rafraichir("films", sel, lieux_d_essai())?
+            rafraichir_la_categorie("films", sel, lieux_d_essai())?
             // Le contrôle tient ce fichier-là. Pendant ce temps, on le remplace, et le suivi s'en aperçoit.
             let ancien = a_l_antenne("a")?
             let e = Echecs.aucun()
@@ -86,7 +115,7 @@ test "contrôle : le verdict d'un fichier remplacé entre-temps n'est pour perso
             for (lisible, controle) in [(true, 1i64), (false, 2)] {
                 depot.poser_source("a", "{}")?
                 depot.compter_essai("a")?
-                rafraichir("films", sel, lieux_d_essai())?
+                rafraichir_la_categorie("films", sel, lieux_d_essai())?
                 let verdict = video.Controle { lisible, detail: "fichier coupé", sous_titres: [], source: source_d_essai("a", 80_000) }
                 conclure(a_l_antenne("a")?, verdict, lieux_d_essai(), mut e)?
                 assert sql"SELECT controle FROM fiches WHERE id = 'a'".scalar<i64>()? == controle

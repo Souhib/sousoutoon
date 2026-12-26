@@ -2,10 +2,10 @@ namespace antenne
 
 priv fn chantier() -> Acces { Acces.new("http://jellyfin.essai", "cle-secrete", bibliotheques_d_essai()) }
 
-/// Une bibliothèque par chaîne, au nom facile à retrouver dans une adresse.
+/// Une bibliothèque par catégorie, au nom facile à retrouver dans une adresse.
 priv fn bibliotheques_d_essai() -> Map<str, str> {
     let m: Map<str, str> = Map.new()
-    for d in definitions() { let _ = m.insert(d.id.clone(), "bib-${d.id}") }
+    for c in categories() { let _ = m.insert(c.id.clone(), "bib-${c.id}") }
     m
 }
 
@@ -71,8 +71,9 @@ priv fn tout_preparer(mut e: Echecs) -> u64
     n
 }
 
+/// Sur l'une ou l'autre des deux chaînes de films.
 priv fn a_l_antenne(id: str) -> EnGrille needs { Etat } fails { Faux } {
-    for p in Etat.passages("films") { if p.brut.item == id { return p.clone() } }
+    for chaine in antennes("films") { for p in Etat.passages(chaine) { if p.brut.item == id { return p.clone() } } }
     fail Faux { detail: "$id n'est pas en mémoire" }
 }
 
@@ -93,6 +94,27 @@ test "préparation : pistes et titres français, une seule fois chacun" {
             assert demandes.len() == 2
             // La clé voyage dans un en-tête, jamais dans une adresse.
             assert !demandes[0].url.contains("cle-secrete") && demandes[0].headers.get("Authorization") == .Some("MediaBrowser Token=\"cle-secrete\"")
+        }
+    }
+}
+
+test "préparation : ce qu'on apprend d'un film se voit sur les deux chaînes qui le passent" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
+        http.Client.Stub(http.ClientStubConfig.empty()), Carnet.EnMemoire, AtelierFactice(true), std.tasks.PoolTasks,
+    } {
+        provide { Etat.EnMemoire(0) } {
+            // Un seul film : il est à la grille des deux.
+            allumer(["a"])?
+            http.ClientStubCtrl.on_post("/Items/RemoteSearch/Movie", 200u16, "[]")
+            let e = Echecs.aucun()
+            assert tout_preparer(mut e)? == 2
+            for chaine in antennes("films") { for p in Etat.passages(chaine) { assert p.brut.source is .Some(_) && p.brut.fr_ms is .Some(_) } }
+            // Un contrôle suffit pour les deux.
+            assert controler("sel", lieux_d_essai(), mut e) == 50
+            for chaine in antennes("films") { for p in Etat.passages(chaine) { assert p.brut.controle == .Some(1) } }
+            std.sys.Fs.make_dir_all("/c/prep/${a_l_antenne("a")?.prep}")?
+            assert controler("sel", lieux_d_essai(), mut e) == 5_000
         }
     }
 }
@@ -144,35 +166,39 @@ test "contrôle : le bon est noté avec ses sous-titres, celui qui nous tue deux
         Carnet.EnMemoire, AtelierFactice(true), std.tasks.PoolTasks,
     } {
         provide { Etat.EnMemoire(0) } {
-            allumer(["a", "b"])?
+            let ids = ["a", "b", "c"]
+            allumer(ids)?
             let sel = depot.secret("noms")?
-            for id in ["a", "b"] { depot.poser_source(id, std.json.encode(source_d_essai(id, 5_400_000)))? }
+            for id in ids { depot.poser_source(id, std.json.encode(source_d_essai(id, 5_400_000)))? }
             // Celui qui passe a peut-être fait tomber l'application deux fois : on ne le coupe pas pour autant.
-            let .Some(p) = Etat.programme("films", .None, depot.maintenant_ms()) else { fail Faux { detail: "rien à l'antenne" } }
-            depot.compter_essai(p.brut.item)?
-            depot.compter_essai(p.brut.item)?
-            rafraichir("films", sel, lieux_d_essai())?
+            let passe = en_cours("films")?.brut.item
+            depot.compter_essai(passe)?
+            depot.compter_essai(passe)?
+            rafraichir_la_categorie("films", sel, lieux_d_essai())?
             let e = Echecs.aucun()
             for _i in 0..4 { let _ = controler(sel, lieux_d_essai(), mut e) }
             assert depot.refuses()?.is_empty()
-            depot.annuler_essai(p.brut.item)?
-            depot.annuler_essai(p.brut.item)?
-            if p.brut.item == "b" { avancer_l_horloge(5_400) }
+            depot.annuler_essai(passe)?
+            depot.annuler_essai(passe)?
 
-            depot.compter_essai("b")?
-            depot.compter_essai("b")?
-            rafraichir("films", sel, lieux_d_essai())?
-            std.sys.Fs.make_dir_all("/c/prep/${a_l_antenne("a")?.prep}")?
+            // Trois films, deux chaînes : le troisième attend son tour.
+            let en_face = en_cours("films-2")?.brut.item
+            let attend = ""
+            for id in ids { if id != passe && id != en_face { attend = id.clone() } }
+            depot.compter_essai(attend)?
+            depot.compter_essai(attend)?
+            rafraichir_la_categorie("films", sel, lieux_d_essai())?
+            for id in [passe.clone(), en_face] { std.sys.Fs.make_dir_all("/c/prep/${a_l_antenne(id)?.prep}")? }
             for _i in 0..4 { let _ = controler(sel, lieux_d_essai(), mut e) }
-            let a = a_l_antenne("a")?
+            let a = a_l_antenne(passe)?
             // Un contrôle réussi remet le compteur à zéro : le refaire un an plus tard ne l'accuse pas.
             assert a.brut.essais == .Some(0)
             assert a.brut.controle == .Some(1) && a.brut.sous_titres == .Some("[3]")
             let refuses = depot.refuses()?
-            assert refuses.len() == 1 && refuses[0].nom == "Film b"
+            assert refuses.len() == 1 && refuses[0].nom == "Film $attend"
 
             // Rien d'autre à faire tant que ses sous-titres sont là ; effacés, on les refait.
-            let seul = [a_l_antenne("a")?]
+            let seul = [a_l_antenne(passe)?]
             assert prochain_controle(seul, "/c", e, depot.maintenant_ms()) is .None
             std.sys.Fs.remove_tree("/c/prep/${a.prep}")?
             assert prochain_controle(seul, "/c", e, depot.maintenant_ms()) is .Some(_)
@@ -238,6 +264,55 @@ test "refus : au-delà d'une part de la chaîne, plus rien n'est écarté et le 
     }
 }
 
+test "refus : la seconde chaîne prend ses témoins et compte ses écartés dans sa catégorie, et l'alerte dit son nom" {
+    provide {
+        std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None, Carnet.EnMemoire,
+    } {
+        provide { Atelier.EnMemoire, Etat.EnMemoire(0) } {
+            let ids = ["film$i" for i in 0..12]
+            poser_les_fichiers(ids)?
+            allumer(ids)?
+            let suite = Etat.passages("films-2")
+            let p = suite[0].clone()
+            let temoin = suite[1].brut.item.clone()
+            depot.poser_source(temoin, std.json.encode(source_d_essai(temoin, 5_400_000)))?
+            // Trois séries qui se lisent. Leur identifiant suit de près celui du film : sans regarder la catégorie, ce sont elles qu'on
+            // interrogerait.
+            std.sys.Fs.make_dir_all("/n/Series")?
+            let series = ["${p.brut.item}-$i" for i in 0..3]
+            let titres = [titre_de(id) for id in series]
+            let fiches = [depot.Fiche { chemin: "/media/series/$id.mkv", ..film(id) } for id in series]
+            depot.enregistrer("series", titres, fiches)?
+            for id in series {
+                std.sys.Fs.write("/n/Series/$id.mkv", b"x".to_vec())?
+                depot.poser_source(id, "{}")?
+            }
+            let e = Echecs.aucun()
+
+            // Le seul film déjà lu ne se lit plus : la panne est aux films, même si les séries vont bien.
+            std.sys.Fs.remove("/n/Films/$temoin.mkv")?
+            assert !refuser_fichier(p, "essai", "cle", lieux_d_essai(), mut e)? && depot.refuses()?.is_empty()
+            assert ennui("refus_suspendus").contains("se lisaient") && ennui("refus_suspendus").contains("(Films 2)")
+
+            // Il se relit : c'est bien ce fichier-là.
+            poser_les_fichiers([temoin.clone()])?
+            avancer_l_horloge(901)
+            assert refuser_fichier(p, "essai", "cle", lieux_d_essai(), mut e)? && depot.refuses()?.len() == 1
+
+            // Deux autres films écartés, à l'antenne de l'une ou de l'autre : cela fait trois dans la catégorie.
+            let sains = [id.clone() for id in ids if id != p.brut.item && id != temoin]
+            for i in 0..2 { ecarter(sains[i], "essai")? }
+            for q in suite {
+                if q.brut.item == p.brut.item || q.brut.item == temoin || q.brut.item == sains[0] || q.brut.item == sains[1] { continue }
+                assert !refuser_fichier(q, "essai", "autre", lieux_d_essai(), mut e)? && depot.refuses()?.len() == 3
+                assert ennui("refus_suspendus").contains("3 fichiers déjà écartés sur 12")
+                return
+            }
+            assert false
+        }
+    }
+}
+
 test "refus : un fichier absent n'est mis de côté qu'une heure" {
     provide {
         std.sys.Clock.Test, sql.sqlite.Memory, std.sys.Random.Fixed, std.sys.MemFs, std.sys.Stdio.Null, http.SseHub.None,
@@ -251,7 +326,7 @@ test "refus : un fichier absent n'est mis de côté qu'une heure" {
                 let _ = tout_preparer(mut e)?
                 avancer_l_horloge(91)
             }
-            assert depot.refuses()? == [depot.Ecarte { chaine: "films", nom: "Film parti", detail: "fichier absent" }]
+            assert depot.refuses()? == [depot.Ecarte { categorie: "films", nom: "Film parti", detail: "fichier absent" }]
             poser_les_fichiers(["parti"])?
             avancer_l_horloge(3_600)
             assert tour_grille(depot.secret("noms")?, lieux_d_essai())
@@ -295,7 +370,7 @@ test "grille : une chaîne sans programme en cours se voit, et l'horloge corrig�
         provide { Etat.EnMemoire(0) } {
             allumer(["a"])?
             let vides = ennui("antenne_vide")
-            assert vides.contains("Séries") && vides.contains("Spectacles") && !vides.contains("Films")
+            assert vides.contains("Séries 1, Séries 2, Animés 1") && vides.contains("Spectacles 2") && !vides.contains("Films")
         }
     }
     assert est_l_heure(1_000, 1_000, 60_000) && !est_l_heure(999, 1_000, 60_000) && !est_l_heure(1_000, 61_000, 60_000)
@@ -310,20 +385,20 @@ test "catalogue : une bibliothèque en panne et un élément abîmé n'empêchen
     } {
         provide { Etat.EnMemoire(0) } {
             allumer(["a", "b"])?
-            for d in definitions() {
-                let genre = if d.regle is .Unitaires { "Movie" } else { "Series" }
-                let adresse = "/Items?ParentId=bib-${d.id}&IncludeItemTypes=$genre&Recursive=true&SortBy=SortName&EnableUserData=false&Fields=$CHAMPS&StartIndex=0&Limit=500"
-                http.ClientStubCtrl.on(.Get, http.StubMatch.Target { target: adresse }, if d.id == "series" { 500u16 } else { 200u16 }, """
+            for c in categories() {
+                let genre = if c.regle is .Unitaires { "Movie" } else { "Series" }
+                let adresse = "/Items?ParentId=bib-${c.id}&IncludeItemTypes=$genre&Recursive=true&SortBy=SortName&EnableUserData=false&Fields=$CHAMPS&StartIndex=0&Limit=500"
+                http.ClientStubCtrl.on(.Get, http.StubMatch.Target { target: adresse }, if c.id == "series" { 500u16 } else { 200u16 }, """
                     {"TotalRecordCount":3,"Items":[
-                    {"Id":"${d.id}-1","Name":"Bon","RunTimeTicks":60000000000,"Path":"/media/films/bon.mkv"},
-                    {"Id":"${d.id}-2","Name":"Résumé abîmé","Overview":"Un \\u0000 homme","RunTimeTicks":60000000000,"Path":"/media/films/nul.mkv"},
-                    {"Id":"${d.id}-3","Name":"Un tick","RunTimeTicks":1,"Path":"/media/films/tick.mkv"}]}
+                    {"Id":"${c.id}-1","Name":"Bon","RunTimeTicks":60000000000,"Path":"/media/films/bon.mkv"},
+                    {"Id":"${c.id}-2","Name":"Résumé abîmé","Overview":"Un \\u0000 homme","RunTimeTicks":60000000000,"Path":"/media/films/nul.mkv"},
+                    {"Id":"${c.id}-3","Name":"Un tick","RunTimeTicks":1,"Path":"/media/films/tick.mkv"}]}
                 """)
             }
             http.ClientStubCtrl.on_get("/Items", 200u16, "{\"TotalRecordCount\":0,\"Items\":[]}")
             let releve = Releve.vierge()
             assert !tour_catalogue(chantier(), mut releve)
-            for d in definitions() { assert depot.nombre_de_titres(d.id)? == (if d.id == "series" { 0 } else { 2 }) }
+            for c in categories() { assert depot.nombre_de_titres(c.id)? == (if c.id == "series" { 0 } else { 2 }) }
             let films = depot.lire_catalogue("films")?
             assert films.nombre() == 1 && films.duree("films-1") is .Some(_)
             let dit = ennui("jellyfin_muet")
@@ -360,8 +435,11 @@ test "catalogue : relu chez Jellyfin par pages, gardé tel quel s'il se tait" {
             let apres = [c.key.clone() for c in Carnet.constats(0)]
             assert !apres.contains("jellyfin_muet")
 
+            // Chaque bibliothèque n'est lue qu'une fois, même si deux chaînes y puisent.
             http.ClientStubCtrl.clear_requests()
             let _ = tour_catalogue(chantier(), mut releve)
+            let vues: Set<str> = Set.new()
+            for r in http.ClientStubCtrl.requests() { assert vues.insert(r.url.clone()) }
             for r in http.ClientStubCtrl.requests() { assert !r.url.contains("MediaS") && !r.url.contains("cle-secrete") }
         }
     }

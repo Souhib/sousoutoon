@@ -161,7 +161,7 @@ test "site : identité, origine et formes d'erreur" {
                 assert code_de(s.call(alice(http.TestReq.get("/api/antenne")))) == "503 interne"
                 assert s.get("/api/health").status == 503
                 allumer(["a", "b", "c"])?
-                // Quatre chaînes n'ont rien à diffuser : ce n'est pas une télé en bonne santé.
+                // Huit chaînes n'ont rien à diffuser : ce n'est pas une télé en bonne santé.
                 Carnet.noter_base(depot.maintenant_ms())
                 assert s.get("/api/health").json<Sante>()? == Sante { ok: false, base: true, grille: false }
                 // Une base figée ne dit rien du tout : son silence suffit.
@@ -174,14 +174,24 @@ test "site : identité, origine et formes d'erreur" {
                 assert code_de(s.call(de("100.64.0.9", http.TestReq.get("/api/moi")))) == "503 interne"
                 let a = s.call(alice(http.TestReq.get("/api/antenne")))
                 assert a.status == 200 && a.header("Cache-Control") == .Some("no-store")
-                assert a.json<Antenne>()?.chaines[3].passages.len() == 12
+                let chaines = a.json<Antenne>()?.chaines
+                assert chaines.len() == 10 && chaines[6].id == "films" && chaines[7].id == "films-2"
+                assert chaines[7].categorie == "films" && chaines[7].numero == 2 && chaines[7].nom == "Films"
+                // Trois films pour deux chaînes : jamais le même en face.
+                for i in 0..12u64 { assert chaines[6].passages.len() == 12 && chaines[6].passages[i].titre != chaines[7].passages[i].titre }
 
                 let moi = s.call(alice(http.TestReq.get("/api/moi"))).json<Moi>()?
                 assert moi.id == "1" && moi.prenom == "Alice" && moi.admin && moi.reglages == Reglages.defaut()
                 assert !s.call(de("100.64.0.2", http.TestReq.get("/api/moi"))).json<Moi>()?.admin
 
                 // L'état : la boucle locale et l'administratrice, personne d'autre.
-                assert s.get("/api/status").json<Statut>()?.verdict == "panne"
+                ecarter("c", "abîmé")?
+                Carnet.noter_base(depot.maintenant_ms())
+                let etat = s.get("/api/status").json<Statut>()?
+                assert etat.verdict == "panne" && etat.chaines.len() == 10
+                // Les films et les fichiers écartés sont à la catégorie : comptés pour chacune, listés une fois.
+                assert etat.chaines[6].titres == .Some(3) && etat.chaines[7].titres == .Some(3)
+                assert etat.refuses == [depot.Ecarte { categorie: "films", nom: "Film c", detail: "abîmé" }]
                 assert s.call(alice(http.TestReq.get("/api/status"))).status == 200
                 assert code_de(s.call(de("100.64.0.2", http.TestReq.get("/api/status")))) == "403 interdit"
 

@@ -1,4 +1,4 @@
-/// Des réponses de Jellyfin au catalogue d'une chaîne. C'est ici que vivent les règles des chaînes.
+/// Des réponses de Jellyfin au catalogue d'une catégorie. C'est ici que vivent les règles des catégories.
 namespace jellyfin
 
 priv fn diffusable(e: Element) -> Option<programmation.Diffusable> {

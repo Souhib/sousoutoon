@@ -129,31 +129,37 @@ priv fn tenir_les_controles(sel: str, l: Lieux)
     }
 }
 
+/// Un tour : l'image de la chaîne dont c'est le tour, ou rien si personne n'a la page ouverte. `rang` : combien on en a pris depuis
+/// que quelqu'un est là. Rend le temps à attendre ensuite.
+priv fn tour_de_fixes(l: Lieux, mut rang: u64, mut balayage: i64) -> i64
+    needs { Etat, Carnet, Atelier, http.SseHub, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+{
+    let chaines = definitions()
+    let t = depot.maintenant_ms()
+    if est_l_heure(t, balayage, BALAYAGE_MS) {
+        effacer_les_vieilles(l, t)
+        balayage = t + BALAYAGE_MS
+    }
+    if http.SseHub.subscriber_count(SUJET) == 0 {
+        rang = 0
+        return 250
+    }
+    // Le premier tour va vite : quelqu'un vient d'arriver et la façade est vide.
+    let premier_tour = rang < chaines.len()
+    photographier_chaine(chaines[rang % chaines.len()].id, l)
+    rang += 1
+    if Carnet.partie() { PAS_PARTIE_MS } else { repos(depot.maintenant_ms() - t, premier_tour) }
+}
+
 priv fn tenir_les_fixes(l: Lieux, poignee: http.ServerHandle)
     needs { Etat, Carnet, Atelier, http.SseHub, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
 {
-    let chaines = definitions()
     let rang: u64 = 0
-    let au_calme = true
     let balayage: i64 = 0
     loop {
-        let t = depot.maintenant_ms()
-        if est_l_heure(t, balayage, BALAYAGE_MS) {
-            effacer_les_vieilles(l, t)
-            balayage = t + BALAYAGE_MS
-        }
-        if http.SseHub.subscriber_count(SUJET) == 0 {
-            au_calme = true
-            rang = 0
-            if !dormir(250) { return }
-            continue
-        }
-        // Le premier tour va vite : quelqu'un vient d'arriver et la façade est vide.
-        if au_calme && rang >= chaines.len() { au_calme = false }
-        photographier_chaine(chaines[rang % chaines.len()].id, l)
-        rang += 1
-        poignee.wake()
-        if !dormir(if Carnet.partie() { PAS_PARTIE_MS } else { repos(depot.maintenant_ms() - t, au_calme) }) { return }
+        let attente = tour_de_fixes(l, mut rang, mut balayage)
+        if rang > 0 { poignee.wake() }
+        if !dormir(attente) { return }
     }
 }
 
