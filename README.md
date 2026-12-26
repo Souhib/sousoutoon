@@ -1,14 +1,14 @@
 # sousoutoon+
 
-![Une façade au crépuscule. Cinq fenêtres allumées sous leurs stores, et dans chacune une télé qui tourne.](docs/images/facade.jpg)
+![Une façade au crépuscule. Cinq stores, deux fenêtres allumées sous chacun, et dans chaque fenêtre une télé qui tourne.](docs/images/facade.jpg)
 
 *L'accueil du site, chez moi, un soir de décembre. Chaque fenêtre montre ce qui passe à cet instant.*
 
 Dans une médiathèque, il faut choisir. Une télé, on l'allume et quelque chose passe déjà.
 
-sousoutoon+ fait une télé de ma médiathèque [Jellyfin](https://jellyfin.org). Cinq chaînes diffusent en permanence : Séries,
-Animés, Dessins animés, Films, Spectacles. On arrive en cours de route, et tout le monde voit la même chose au même moment.
-On peut revenir au début du programme, regarder ce qui vient ensuite, puis rejoindre le direct.
+sousoutoon+ fait une télé de ma médiathèque [Jellyfin](https://jellyfin.org). Dix chaînes diffusent en permanence, deux
+par catégorie : Séries, Animés, Dessins animés, Films, Spectacles. On arrive en cours de route, et tout le monde voit la même chose
+au même moment. On peut revenir au début du programme, regarder ce qui vient ensuite, puis rejoindre le direct.
 
 L'accueil, c'est l'immeuble d'en face, un soir d'été. Chaque chaîne est une fenêtre allumée où une télé tourne, et la lumière
 du film colore le mur. Pour regarder, on entre par la fenêtre. Pour changer de chaîne, on longe la façade. Quand quelqu'un
@@ -31,13 +31,11 @@ Les signatures, d'abord. `needs` nomme les services, `fails` les erreurs, et le 
 ```rust
 priv fn identifier(req: http.Request) -> Personne needs { Tailnet, std.sys.Stdio } fails { Rejet }
 
-pub fn planifier(
-    journal: [Programme], c: Catalogue, graine: u64, pol: Politique, maintenant_ms: i64,
-) -> Plan fails { Refus }
+pub fn planifier(chaines: [Chaine], c: Catalogue, pol: Politique, maintenant_ms: i64) -> Vec<Plan> fails { Refus }
 ```
 
 La première interroge [Tailscale](https://tailscale.com), le réseau privé qui relie les appareils de la maison, pour savoir qui
-appelle, et peut écrire dans le journal. La seconde calcule la grille d'une chaîne. Elle n'a pas de `needs`, donc ni horloge, ni
+appelle, et peut écrire dans le journal. La seconde calcule les grilles d'une catégorie. Elle n'a pas de `needs`, donc ni horloge, ni
 hasard, ni base de données : tout lui arrive en paramètre.
 
 Les tests, ensuite, ne branchent rien. L'horloge, le disque, la base et Tailscale sont des services, et un test en fournit
@@ -60,7 +58,7 @@ Enfin, une bibliothèque n'a droit à rien, ni au réseau ni aux fichiers, tant 
 
 ### Ce qui a coûté
 
-Une erreur de calcul éteint tout. Un indice hors du tableau ou un dépassement d'entier arrête le processus entier, avec les cinq
+Une erreur de calcul éteint tout. Un indice hors du tableau ou un dépassement d'entier arrête le processus entier, avec les dix
 chaînes, et rien ne le rattrape. Il a fallu faire avec : ce qui vient de dehors se vérifie avant de se lire, la grille vit en
 base, le serveur est relancé aussitôt et le site se reconnecte seul.
 
@@ -82,8 +80,9 @@ flowchart LR
     ffmpeg -->|morceaux de vidéo| caddy
 ```
 
-- **La grille est calculée d'avance**, au moins douze heures, et écrite en base. Dans une chaîne, un titre ne revient pas tant que
-  les autres ne sont pas passés. Séries et Animés ne montrent que le premier épisode : cette télé est faite pour découvrir.
+- **La grille est calculée d'avance**, au moins douze heures, et écrite en base. Les deux chaînes d'une catégorie se partagent les
+  titres : jamais le même sur les deux à la fois, et aucun ne revient tant que les autres ne sont pas passés. Séries et Animés ne
+  montrent que le premier épisode : cette télé est faite pour découvrir.
 - **Le direct est une soustraction** : l'heure qu'il est, moins l'heure du début. Tant que personne ne regarde, rien n'est
   encodé.
 - **L'image est copiée telle quelle** quand le navigateur sait la lire. Sinon la carte graphique la convertit. Deux personnes en
@@ -92,7 +91,7 @@ flowchart LR
 - **La façade est une scène 3D calculée d'avance**, avec une image de lumière par lampe. Le navigateur les colore et les
   additionne en direct, selon l'heure et selon ce qui passe sur chaque chaîne.
 
-![Un épisode en cours, les cinq stores en haut. En bas, une corde à linge tendue du début à la fin du programme, avec une pince, une ampoule et le programme suivant qui pend.](docs/images/lecteur.jpg)
+![Un épisode en cours. En haut, cinq stores, avec les deux programmes de chacun. En bas, une corde à linge tendue du début à la fin du programme, avec une pince, une ampoule et le programme suivant qui pend.](docs/images/lecteur.jpg)
 
 *Le même soir, sur la chaîne Séries. La corde va du début à la fin du programme. La pince à linge dit où l'on en est, l'ampoule où
 en est le direct : ici, au même endroit.*
@@ -101,7 +100,7 @@ en est le direct : ici, au même endroit.*
 
 *La suite de la chaîne Animés, qui sèche sur la corde.*
 
-![Deux écrans de téléphone. À gauche, la façade avec Films en grand. À droite, un animé, sa corde et la suite dessous.](docs/images/telephone.jpg)
+![Deux écrans de téléphone. À gauche, la façade, un store par étage. À droite, un animé, sa corde et la suite dessous.](docs/images/telephone.jpg)
 
 *Sur un téléphone.*
 
