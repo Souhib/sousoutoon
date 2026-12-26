@@ -210,9 +210,22 @@ describe("la fin et les sauts de l'image", () => {
     // L'image traîne un peu : ce n'est pas encore la fin.
     vi.advanceTimersByTime(1300);
     expect(ev.fin).not.toHaveBeenCalled();
-    dire("progress", { ended: true });
+    dire("progress", { ended: true, paused: true });
     vi.advanceTimersByTime(3000);
     expect(ev.fin).toHaveBeenCalledOnce();
+    vi.useRealTimers();
+  });
+
+  it("la voit aussi quand le dernier signe de vie est un `timeupdate` en pause, comme le veut la norme", async () => {
+    vi.useFakeTimers();
+    const { ev, dire } = await regarder();
+    dire("timeupdate", { currentTime: 3599 });
+    vi.advanceTimersByTime(1000);
+    dire("timeupdate", { currentTime: 3600, ended: true, paused: true });
+    dire("pause", {});
+    vi.advanceTimersByTime(3000);
+    expect(ev.fin).toHaveBeenCalledOnce();
+    expect(ev.pause).not.toHaveBeenCalledWith(true);
     vi.useRealTimers();
   });
 
@@ -220,7 +233,8 @@ describe("la fin et les sauts de l'image", () => {
     vi.useFakeTimers();
     const { ev, dire } = await regarder();
     dire("timeupdate", { currentTime: 3599 });
-    dire("ended", { ended: true });
+    dire("timeupdate", { currentTime: 3600, ended: true, paused: true });
+    dire("ended", {});
     vi.advanceTimersByTime(3000);
     expect(ev.fin).toHaveBeenCalledOnce();
     vi.useRealTimers();

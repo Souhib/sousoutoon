@@ -429,19 +429,22 @@ export class Lecteur {
     clearTimeout(this.#bout);
     clearTimeout(this.#fin);
     const reste = (v.duration - v.currentTime) * 1000;
-    if (v.paused || !(reste > 0 && reste < 2000)) return;
-    this.#bout = setTimeout(
-      () => {
-        if (!v.paused) this.#ev.bout();
-      },
-      Math.max(0, reste - ELAN_MS),
-    );
+    // Une vidéo finie se dit aussi en pause, et envoie un dernier `timeupdate` : ne pas la prendre pour une pause.
+    if (!(reste < 2000) || (v.paused && !v.ended)) return;
+    if (reste > 0) {
+      this.#bout = setTimeout(
+        () => {
+          if (!v.paused) this.#ev.bout();
+        },
+        Math.max(0, reste - ELAN_MS),
+      );
+    }
     // Safari oublie parfois `ended` : la vidéo se dit finie, sans prévenir, et sa dernière image restait dix secondes.
     const regarder = () => {
-      if (this.active?.video !== v || v.paused) return;
+      if (this.active?.video !== v) return;
       if (v.ended) this.#ev.fin();
-      else this.#fin = setTimeout(regarder, OUBLI_MS);
+      else if (!v.paused) this.#fin = setTimeout(regarder, OUBLI_MS);
     };
-    this.#fin = setTimeout(regarder, reste + OUBLI_MS);
+    this.#fin = setTimeout(regarder, Math.max(0, reste) + OUBLI_MS);
   }
 }
