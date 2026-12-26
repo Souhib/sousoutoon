@@ -43,6 +43,8 @@ const memeProgramme = (o: Ouverture, d: Demande, t: number): boolean => {
 
 /** Un décodeur met ce temps à démarrer ; sans cette avance, l'image s'arrête d'un programme à l'autre. */
 const ELAN_MS = 250;
+/** Le temps laissé au navigateur pour dire lui-même que la vidéo est finie. */
+const OUBLI_MS = 150;
 
 /** Le plein écran de l'iPhone ne montre qu'une vidéo. */
 type VideoIos = HTMLVideoElement & {
@@ -70,6 +72,7 @@ export class Lecteur {
   #muet = false;
   #baisse: ReturnType<typeof setInterval> | undefined;
   #bout: ReturnType<typeof setTimeout> | undefined;
+  #fin: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     videos: [HTMLVideoElement, HTMLVideoElement],
@@ -239,6 +242,7 @@ export class Lecteur {
     this.#attendue = null;
     clearInterval(this.#baisse);
     clearTimeout(this.#bout);
+    clearTimeout(this.#fin);
     this.#sortie = false;
     for (const p of this.#postes) this.#vider(p);
     this.#ev.roles();
@@ -314,6 +318,7 @@ export class Lecteur {
   #relayer(enPause: boolean): void {
     clearInterval(this.#baisse);
     clearTimeout(this.#bout);
+    clearTimeout(this.#fin);
     const ancienne = this.#postes[this.#active];
     // Resté sur l'ancienne, qu'on va vider, le plein écran de l'iPhone cacherait la nouvelle.
     const ios: VideoIos = ancienne.video;
@@ -413,6 +418,7 @@ export class Lecteur {
     v.addEventListener(
       "ended",
       siActive(() => {
+        clearTimeout(this.#fin);
         this.#ev.fin();
       }),
     );
@@ -421,6 +427,7 @@ export class Lecteur {
   /** `timeupdate` ne vient que quatre fois par seconde : le dernier instant se vise d'avance. */
   #guetterLeBout(v: HTMLVideoElement): void {
     clearTimeout(this.#bout);
+    clearTimeout(this.#fin);
     const reste = (v.duration - v.currentTime) * 1000;
     if (v.paused || !(reste > 0 && reste < 2000)) return;
     this.#bout = setTimeout(
@@ -429,5 +436,12 @@ export class Lecteur {
       },
       Math.max(0, reste - ELAN_MS),
     );
+    // Safari oublie parfois `ended` : la vidéo se dit finie, sans prévenir, et sa dernière image restait dix secondes.
+    const regarder = () => {
+      if (this.active?.video !== v || v.paused) return;
+      if (v.ended) this.#ev.fin();
+      else this.#fin = setTimeout(regarder, OUBLI_MS);
+    };
+    this.#fin = setTimeout(regarder, reste + OUBLI_MS);
   }
 }

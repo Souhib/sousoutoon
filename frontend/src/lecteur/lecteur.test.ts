@@ -182,9 +182,10 @@ const animer = (v: HTMLVideoElement, duree_s: number) => {
     currentTime: 0,
     paused: false,
     seeking: false,
+    ended: false,
     error: null as { code: number } | null,
   };
-  for (const nom of ["currentTime", "paused", "seeking", "error"] as const)
+  for (const nom of ["currentTime", "paused", "seeking", "ended", "error"] as const)
     Object.defineProperty(v, nom, { get: () => etat[nom] });
   Object.defineProperty(v, "duration", { value: duree_s });
   return (nom: string, e: Partial<typeof etat>) => {
@@ -201,6 +202,29 @@ describe("la fin et les sauts de l'image", () => {
     await un;
     return { ...m, dire: animer(ouvertes[0]!.video, 3600) };
   };
+
+  it("voit la fin que Safari oublie de dire, et ne la dit qu'une fois", async () => {
+    vi.useFakeTimers();
+    const { ev, dire } = await regarder();
+    dire("timeupdate", { currentTime: 3599 });
+    // L'image traîne un peu : ce n'est pas encore la fin.
+    vi.advanceTimersByTime(1300);
+    expect(ev.fin).not.toHaveBeenCalled();
+    dire("progress", { ended: true });
+    vi.advanceTimersByTime(3000);
+    expect(ev.fin).toHaveBeenCalledOnce();
+    vi.useRealTimers();
+  });
+
+  it("se tait quand le navigateur a dit la fin lui-même", async () => {
+    vi.useFakeTimers();
+    const { ev, dire } = await regarder();
+    dire("timeupdate", { currentTime: 3599 });
+    dire("ended", { ended: true });
+    vi.advanceTimersByTime(3000);
+    expect(ev.fin).toHaveBeenCalledOnce();
+    vi.useRealTimers();
+  });
 
   it("prévient un quart de seconde avant la fin, et la réserve part cachée et muette", async () => {
     vi.useFakeTimers();
