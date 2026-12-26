@@ -1,8 +1,8 @@
 # sousoutoon+
 
-![Une façade au crépuscule. Cinq stores, deux fenêtres allumées sous chacun, et dans chaque fenêtre une télé qui tourne.](docs/images/facade.jpg)
+![Une façade au petit matin. Cinq stores, deux fenêtres allumées sous chacun, et dans chaque fenêtre une télé qui tourne.](docs/images/facade.jpg)
 
-*L'accueil du site, chez moi, un soir de décembre. Chaque fenêtre montre ce qui passe à cet instant.*
+*L'accueil du site, chez moi, un matin de décembre. Chaque fenêtre montre ce qui passe à cet instant.*
 
 Dans une médiathèque, il faut choisir. Une télé, on l'allume et quelque chose passe déjà.
 
@@ -91,16 +91,16 @@ flowchart LR
 - **La façade est une scène 3D calculée d'avance**, avec une image de lumière par lampe. Le navigateur les colore et les
   additionne en direct, selon l'heure et selon ce qui passe sur chaque chaîne.
 
-![Un épisode en cours. En haut, cinq stores, avec les deux programmes de chacun. En bas, une corde à linge tendue du début à la fin du programme, avec une pince, une ampoule et le programme suivant qui pend.](docs/images/lecteur.jpg)
+![Un film en cours. En haut, cinq stores, avec les deux programmes de chacun. En bas, une corde à linge tendue du début à la fin du programme, avec une pince, une ampoule et le programme suivant qui pend.](docs/images/lecteur.jpg)
 
-*Le même soir, sur la chaîne Séries. La corde va du début à la fin du programme. La pince à linge dit où l'on en est, l'ampoule où
+*Le même matin, sur la chaîne Films 1. La corde va du début à la fin du programme. La pince à linge dit où l'on en est, l'ampoule où
 en est le direct : ici, au même endroit.*
 
 ![Un animé joue dans la fenêtre, sa fiche est écrite sur le volet, et dix affiches sèchent sur la corde avec leur heure.](docs/images/suite.jpg)
 
-*La suite de la chaîne Animés, qui sèche sur la corde.*
+*La suite de la chaîne Animés 2, qui sèche sur la corde.*
 
-![Deux écrans de téléphone. À gauche, la façade, un store par étage. À droite, un animé, sa corde et la suite dessous.](docs/images/telephone.jpg)
+![Deux écrans de téléphone. À gauche, la façade, un store par étage. À droite, un dessin animé, sa corde et la suite dessous.](docs/images/telephone.jpg)
 
 *Sur un téléphone.*
 
