@@ -1,14 +1,15 @@
 /** Le poste : l'unique télé de la page, ses deux vidéos, et tout ce qui la relie au monde. */
 import { api, ErreurApi } from "../api/client";
 import { suivre } from "../api/fil";
-import { CHAINES, type ChaineId } from "../api/types";
+import { CHAINES } from "../api/chaines";
+import { type ChaineId, type Couleur } from "../api/types";
 import { Historique } from "../etat/adresses";
 import { ecrire, ecrireChaine, lire, rangerChaines, useMagasin } from "../etat/magasin";
 import { creerImmeuble, creerImmeubleFixe } from "../immeuble";
 import { type Immeuble, type Lieux } from "../immeuble/contrat";
 import { codecsEnPlus } from "../lecteur/codecs";
 import { MIRES } from "../linge/Tissu";
-import { enCours } from "../temps/grille";
+import { enCours, fixeDe } from "../temps/grille";
 import { horloge } from "../temps/horloge";
 import { brancherConfort } from "./confort";
 import { Tele } from "./tele";
@@ -91,6 +92,9 @@ function arriveeDue(): boolean {
   }
 }
 
+/** Une télé éteinte n'éclaire pas son mur. Sans rien dire, la scène croirait que son image tarde, et l'allumerait en gris. */
+const ETEINTE: Couleur = [0, 0, 0];
+
 /** Montre à la scène ce qui passe et qui regarde ; seulement ce qui a changé. */
 function eclairer(immeuble: Immeuble): () => void {
   const vus = new Map<ChaineId, string>();
@@ -99,13 +103,15 @@ function eclairer(immeuble: Immeuble): () => void {
     if (!chaines) return;
     for (const id of CHAINES) {
       const c = chaines[id];
-      const passage = enCours(c.passages, horloge.maintenant());
-      const image = c.fixe?.url ?? passage?.images.fond ?? null;
+      const t = horloge.maintenant();
+      const fixe = fixeDe(c, t);
+      const image = fixe?.url ?? enCours(c.passages, t)?.images.fond ?? null;
       const tetes = Math.min(6, c.spectateurs);
-      const cle = `${image}|${tetes}`;
+      const couleur = c.passages.length === 0 ? ETEINTE : (fixe?.couleur ?? null);
+      const cle = `${image}|${tetes}|${couleur === ETEINTE}`;
       if (vus.get(id) === cle) continue;
       vus.set(id, cle);
-      immeuble.tele(id, { image, couleur: c.fixe?.couleur ?? null, tetes });
+      immeuble.tele(id, { image, couleur, tetes });
     }
   };
   dire();
@@ -152,7 +158,7 @@ export function allumer(toile: HTMLCanvasElement, defileur: HTMLElement): () => 
   const fil = suivre({
     antenne: (a) => {
       horloge.caler(a.maintenant_ms);
-      const chaines = rangerChaines(a.chaines);
+      const chaines = rangerChaines(a.chaines, lire().chaines);
       if (chaines) ecrire({ chaines });
       premier?.();
     },

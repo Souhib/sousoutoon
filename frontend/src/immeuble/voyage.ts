@@ -1,6 +1,7 @@
 /** Un déplacement, d'une position à une autre. Que du calcul : le moteur tient l'horloge. */
+import { parChaine } from "../api/chaines";
 import { type ChaineId } from "../api/types";
-import { type Monde, parChaine } from "./mondes";
+import { type Monde } from "./mondes";
 import { borne, type Camera, type Ecran, mele, rampe, retenir, trajet } from "./camera";
 
 export interface Position {
@@ -24,11 +25,13 @@ export interface Voyage {
   a(t: number): Position;
 }
 
-export type Allure = "entree" | "changement" | "suite" | "retour" | "arrivee";
+/** `jumelle` : d'une fenêtre à l'autre du même store, un pas de côté. */
+export type Allure = "entree" | "changement" | "jumelle" | "suite" | "retour" | "arrivee";
 
 const DUREES: Record<Allure, (longueur: number) => number> = {
   entree: (s) => borne(s * 520, 650, 1500),
   changement: () => 1150,
+  jumelle: () => 700,
   suite: () => 780,
   retour: (s) => borne(s * 520, 650, 1400),
   arrivee: () => 1700,
@@ -59,7 +62,7 @@ export const preparer = (
   d: Decor,
 ): Voyage => {
   const chemin = trajet(de.camera, vers.camera, d.ecran, allure === "changement" ? 1.75 : 1.12);
-  const elan = enMouvement ? lance : allure === "changement" ? vif : doux;
+  const elan = enMouvement ? lance : allure === "changement" || allure === "jumelle" ? vif : doux;
   const meme = de.chaine === vers.chaine;
 
   // La fenêtre de près reste en place si on ne la quitte pas ; sinon elle s'efface au départ, revient à l'arrivée.

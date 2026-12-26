@@ -26,8 +26,17 @@ it("ne change jamais d'un coup, minuit compris", () => {
 });
 
 it("dit quand un texte posé sur le ciel ou sur les stores doit être sombre", () => {
-  expect(ambiance(a(14))).toEqual({ soleil: true, clair: true });
-  expect(ambiance(a(7, 45))).toEqual({ soleil: false, clair: true });
-  expect(ambiance(a(20, 45))).toEqual({ soleil: true, clair: false });
-  expect(ambiance(a(1, 30))).toEqual({ soleil: false, clair: false });
+  const vrai = (h: number, m = 0) => ambiance(a(h, m), false);
+  expect(vrai(14)).toEqual({ soleil: true, clair: true });
+  expect(vrai(7, 45)).toEqual({ soleil: false, clair: true });
+  expect(vrai(20, 45)).toEqual({ soleil: true, clair: false });
+  expect(vrai(1, 30)).toEqual({ soleil: false, clair: false });
+});
+
+it("sur l'immeuble fixe, n'écrit sombre que sur l'image de jour", () => {
+  // À 20 h 50 le soleil donne encore, mais c'est déjà l'image de nuit.
+  expect(ambiance(a(20, 50), false).soleil).toBe(true);
+  expect(ambiance(a(20, 50), true).soleil).toBe(false);
+  for (let m = 0; m < 24 * 60; m++)
+    expect(ambiance(a(0, m), true).soleil).toBe(estJour(ciel(a(0, m))));
 });

@@ -8,6 +8,7 @@ import {
   genresDits,
   heure,
   ligneEtat,
+  nomNumerote,
   nomPiste,
   quoi,
   quoiCourt,
@@ -36,6 +37,14 @@ describe("le temps en toutes lettres", () => {
   });
 });
 
+describe("le nom d'une chaîne", () => {
+  it("se numérote là où celui de la catégorie ne suffit pas", () => {
+    expect(dit(nomNumerote("Séries", "series"))).toBe("Séries 1");
+    expect(dit(nomNumerote("Dessins animés", "dessins-animes-2"))).toBe("Dessins animés 2");
+    expect(nomNumerote("Films", "films-2")).not.toContain(" ");
+  });
+});
+
 describe("l'état", () => {
   const p = passage(1, T, 90, { titre: "Nosferatu" });
   it("en direct, dit ce qui reste", () => {
@@ -48,6 +57,8 @@ describe("l'état", () => {
       "En direct, moins d’une minute avant la fin",
     );
     expect(dit(reste(p, t))).toBe("moins d’une minute avant la fin");
+    expect(dit(reste(p, t, true))).toBe("moins d’une minute");
+    expect(dit(reste(p, T, true))).toBe("encore 1 h 30");
     expect(dit(reste(p, t - 20_000))).toBe("encore 1 min");
   });
   it("en différé, dit le retard", () => {
@@ -65,8 +76,8 @@ describe("l'état", () => {
   });
   it("ne compte les voisins que s'il y en a", () => {
     expect(voisins(0)).toBeNull();
-    expect(dit(voisins(1))).toBe("1 voisin devant la télé");
-    expect(dit(voisins(3))).toBe("3 voisins devant la télé");
+    expect(dit(voisins(1))).toBe("1 voisin");
+    expect(dit(voisins(3))).toBe("3 voisins");
   });
 });
 

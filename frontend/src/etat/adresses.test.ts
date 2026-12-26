@@ -3,11 +3,19 @@ import { type Adresse, ecrireChemin, Historique, lireChemin, marches } from "./a
 
 describe("les adresses", () => {
   it("se lisent et se réécrivent", () => {
-    for (const chemin of ["/", "/films", "/films/suite", "/dessins-animes/suite"])
+    for (const chemin of [
+      "/",
+      "/films",
+      "/films-2",
+      "/films-2/suite",
+      "/dessins-animes/suite",
+      "/dessins-animes-2/suite",
+    ])
       expect(ecrireChemin(lireChemin(chemin))).toBe(chemin);
   });
   it("ramènent à la façade quand elles ne veulent rien dire", () => {
-    expect(lireChemin("/inconnue")).toEqual({ vue: "facade", chaine: null });
+    for (const chemin of ["/inconnue", "/films-3", "/films-1"])
+      expect(lireChemin(chemin)).toEqual({ vue: "facade", chaine: null });
     expect(lireChemin("/films/autre")).toEqual({ vue: "regarder", chaine: "films" });
   });
   it("connaissent les marches qui mènent à la suite", () => {

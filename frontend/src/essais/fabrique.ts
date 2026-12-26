@@ -1,5 +1,12 @@
 /** De quoi écrire des tests lisibles : une grille courte, des programmes ronds. */
-import { CHAINES, type Chaine, type ChaineId, type Passage, type Seance } from "../api/types";
+import { categorieDe, numeroDe, parChaine } from "../api/chaines";
+import {
+  type CategorieId,
+  type Chaine,
+  type ChaineId,
+  type Passage,
+  type Seance,
+} from "../api/types";
 
 export const MIN = 60_000;
 /** Le 18 juillet 2026, à 21 h 00 heure locale. */
@@ -40,7 +47,7 @@ export function grille(minutes: readonly number[], chaine: ChaineId = "films"): 
   });
 }
 
-const NOMS: Record<ChaineId, string> = {
+const NOMS: Record<CategorieId, string> = {
   series: "Séries",
   animes: "Animés",
   "dessins-animes": "Dessins animés",
@@ -49,12 +56,15 @@ const NOMS: Record<ChaineId, string> = {
 };
 
 export const chaines = (minutes: readonly number[] = [60, 30, 90]): Record<ChaineId, Chaine> =>
-  Object.fromEntries(
-    CHAINES.map((id) => [
-      id,
-      { id, nom: NOMS[id], passages: grille(minutes, id), spectateurs: 0, fixe: null },
-    ]),
-  ) as unknown as Record<ChaineId, Chaine>;
+  parChaine((id) => ({
+    id,
+    categorie: categorieDe(id),
+    numero: numeroDe(id),
+    nom: NOMS[categorieDe(id)],
+    passages: grille(minutes, id),
+    spectateurs: 0,
+    fixe: null,
+  }));
 
 export const seance = (p: Passage, position_ms: number, s: Partial<Seance> = {}): Seance => ({
   jeton: `jeton-${p.seq}`,

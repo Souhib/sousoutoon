@@ -30,12 +30,12 @@ float grain() { return (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.0671
 export const MUR = {
   sommets: PLEIN,
   /**
-   * Le mur : sa couleur nue, multipliée par la somme des lampes. Chaque canal des cartes A, B et C
+   * Le mur : sa couleur nue, multipliée par la somme des lampes. Chaque canal des cartes A à D
    * est ce que pose une lampe (sa racine carrée) ; chaque colonne des matrices, la couleur de cette lampe.
    */
   pixels: `${TETE}
-uniform sampler2D fond, carteA, carteB, carteC;
-uniform mat4x3 lampesA, lampesB, lampesC;
+uniform sampler2D fond, carteA, carteB, carteC, carteD;
+uniform mat4x3 lampesA, lampesB, lampesC, lampesD;
 uniform vec4 bords, reflets;
 uniform vec3 pliX, pliY;
 uniform float opacite;
@@ -58,8 +58,8 @@ vec2 continuer(vec2 p) {
 void main() {
   vec2 uv = continuer(vec2(deplier(scene.x, pliX), deplier(scene.y, pliY)) + bords.xy) / bords.zw;
   vec4 mur = texture(fond, uv);
-  vec4 a = texture(carteA, uv), b = texture(carteB, uv), c = texture(carteC, uv);
-  vec3 lumiere = lampesA * (a * a) + lampesB * (b * b) + lampesC * (c * c);
+  vec4 a = texture(carteA, uv), b = texture(carteB, uv), c = texture(carteC, uv), d = texture(carteD, uv);
+  vec3 lumiere = lampesA * (a * a) + lampesB * (b * b) + lampesC * (c * c) + lampesD * (d * d);
   vec3 k = 1. - exp(-pow(mur.rgb, vec3(2.2)) * lumiere * 2.25);
   k = mix(12.92 * k, 1.055 * pow(max(k, 1e-5), vec3(1. / 2.4)) - .055, step(.0031308, k));
   pixel = vec4((k + grain()) * mur.a, mur.a) * opacite;

@@ -1,92 +1,57 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CHAINES, type ChaineId } from "../api/types";
+import { CHAINES, paireDe } from "../api/chaines";
+import { type CategorieId, type ChaineId } from "../api/types";
 import { useCourant, useHeure, usePassages } from "../etat/crochets";
 import { ecrire, type Reprise, useMagasin } from "../etat/magasin";
-import { ambiance } from "../immeuble";
-import { type LieuChaine, type Lieux } from "../immeuble/contrat";
+import { useForme } from "../etat/forme";
+import { ambiance, ETAGES } from "../immeuble";
+import { type Repos } from "../immeuble/contrat";
 import { Icone } from "../decor/icones";
 import { aVenir } from "../temps/grille";
-import { heure, reprise, reste, titreCourt, voisins } from "../temps/mots";
+import { dureeDite, heure, nomNumerote, reprise, reste, titreCourt, voisins } from "../temps/mots";
 import { surLieux, tele } from "../tele/poste";
+import { accorder, placer } from "./toiles";
 import "./facade.css";
-
-const poser = (e: HTMLElement | null, x: number, y: number, l: number, h: number) => {
-  if (!e) return;
-  const s = e.style;
-  s.left = `${x.toFixed(1)}px`;
-  s.top = `${y.toFixed(1)}px`;
-  s.width = `${l.toFixed(1)}px`;
-  s.height = `${h.toFixed(1)}px`;
-};
 
 /** On ne lit ici que des minutes. */
 const PAS_MS = 5000;
-
-/** La toile est-elle assez large pour « commencé à 21 h 29, encore 1 h 03 » ? */
-const LARGEUR_LONGUE = 15.6;
-
-/** Pose un bouton de chaîne sur son store, sa fenêtre et sa toile. */
-function placer(b: HTMLElement, l: LieuChaine, debout: boolean): void {
-  const { image, store, panneau } = l;
-  const dans = (nom: string) => b.querySelector<HTMLElement>(nom);
-  const x = Math.min(store.x, panneau.x);
-  const largeur = Math.max(store.x + store.l, panneau.x + panneau.l) - x;
-  const y = store.y - store.h * 0.4;
-  poser(b, x, y, largeur, panneau.y + panneau.h - y);
-  poser(dans(".nom"), store.x - x, store.y - y, store.l, store.h);
-  poser(dans(".cadre"), image.x - x, image.y - y, image.l, image.h);
-  poser(dans(".toile"), panneau.x - x, panneau.y - y, panneau.l, panneau.h);
-  // Les mesures de la maquette : 34 et 24 px sur une toile de 84 px, celle d'un écran 1080p.
-  const grand = panneau.l > innerWidth * 0.7;
-  const k = Math.min(1.5, Math.max(1, innerWidth / 480));
-  const titre = debout ? (grand ? 25 : 18) * k : Math.min(46, Math.max(17, panneau.h * 0.4));
-  const quand = debout ? (grand ? 17.5 : 16) * k : Math.min(34, Math.max(16, panneau.h * 0.285));
-  const nom = Math.max(16, Math.min(debout ? 17 * k : 60, store.h * 0.86));
-  b.style.setProperty("--nom", `${nom}px`);
-  b.style.setProperty("--titre", `${titre}px`);
-  b.style.setProperty("--quand", `${quand}px`);
-  // React ne touche pas à ces classes : celle qu'il écrit ne change jamais.
-  b.classList.toggle("courte", panneau.l < quand * LARGEUR_LONGUE + 24);
-  b.classList.toggle("basse", panneau.h < 58);
-  ajuster(dans(".titre"));
-}
-
-/** Un titre qui ne tient pas sur une ligne en prend deux, plus serrées. */
-function ajuster(titre: HTMLElement | null): void {
-  if (!titre) return;
-  titre.classList.remove("long");
-  titre.classList.toggle("long", titre.scrollWidth > titre.clientWidth);
-}
+const MIN = 60_000;
+/** À cette échelle, la seconde ligne du ciel tombe dans la bande pâle au ras du toit. */
+const PETIT_CIEL = 0.62;
 
 /** Écrit la façade au repos ; la caméra fera le reste. */
-function ecrireSur(textes: HTMLElement, repos: Lieux["facade"]["repos"], debout: boolean): void {
-  for (const b of textes.querySelectorAll<HTMLElement>(".fenetre"))
-    placer(b, repos[b.dataset.chaine as ChaineId], debout);
-  const films = repos.films.panneau;
-  const k = debout ? innerWidth / 390 : films.l / 564.7;
+function ecrireSur(textes: HTMLElement, repos: Repos, debout: boolean): void {
+  const { echelle, toit, stores } = repos;
+  for (const paire of textes.querySelectorAll<HTMLElement>(".paire"))
+    placer(paire, paire.dataset.categorie as CategorieId, repos);
   const ciel = textes.querySelector<HTMLElement>(".ciel");
   if (!ciel) return;
-  ciel.style.setProperty("--k", String(Math.max(k, 0.62)));
-  ciel.style.top = `${debout ? 0 : repos.series.store.y - 146 * k}px`;
-  ciel.style.right = `${debout ? 0 : innerWidth - films.x - films.l}px`;
+  ciel.style.setProperty("--k", String(Math.max(echelle, PETIT_CIEL)));
+  ciel.style.top = `${debout ? 0 : toit - 108 * echelle}px`;
+  ciel.style.right = `${debout ? 0 : innerWidth - stores.films.x - stores.films.l}px`;
   ciel.classList.toggle("debout", debout);
+  ciel.classList.toggle("petit", !debout && echelle < PETIT_CIEL);
 }
 
 function Fenetre({ id, reprise: r }: { id: ChaineId; reprise: Reprise | undefined }) {
   const t = useHeure(PAS_MS);
-  const nom = useMagasin((e) => e.chaines?.[id].nom ?? "");
+  const nom = useMagasin((e) => nomNumerote(e.chaines?.[id].nom ?? "", id));
   const p = useCourant(id, t);
   const suivant = aVenir(usePassages(id), t, 1)[0];
   const [vise, viser] = useState(false);
-  const titre = useRef<HTMLElement>(null);
-  const dit = p ? titreCourt(p.titre, 40) : "";
+  const bouton = useRef<HTMLButtonElement>(null);
+  const titre = p ? titreCourt(p.titre, 40) : "";
+  const deja = r ? reprise(r, p) : null;
+  const minutes = p ? dureeDite(Math.max(MIN, p.fin_ms - t)) : "";
   useLayoutEffect(() => {
-    ajuster(titre.current);
+    const ajuster = () => {
+      const paire = bouton.current?.closest<HTMLElement>(".paire");
+      if (paire) accorder(paire);
+    };
+    ajuster();
     // Nos lettres n'ont pas la largeur de celles qui attendent à leur place.
-    void document.fonts.ready.then(() => {
-      ajuster(titre.current);
-    });
-  }, [dit]);
+    void document.fonts.ready.then(ajuster);
+  }, [titre, deja, minutes]);
 
   const eclairer = (oui: boolean) => {
     viser(oui);
@@ -94,9 +59,9 @@ function Fenetre({ id, reprise: r }: { id: ChaineId; reprise: Reprise | undefine
   };
 
   const avancee = p ? (t - p.debut_ms) / (p.fin_ms - p.debut_ms) : 0;
-  const apres = suivant && `à ${heure(suivant.debut_ms)}, ${titreCourt(suivant.titre, 26)}`;
+  const apres = suivant ? `à ${heure(suivant.debut_ms)}, ${titreCourt(suivant.titre, 26)}` : null;
+  const ensuite = vise ? apres : null;
   const encore = p ? reste(p, t) : "";
-  const deja = r ? reprise(r, p) : null;
   const long = deja ?? (p ? `commencé à ${heure(p.debut_ms)}, ${encore}` : "");
   const voix = [
     p ? `${nom} : ${p.titre}, ${long}` : nom,
@@ -109,6 +74,7 @@ function Fenetre({ id, reprise: r }: { id: ChaineId; reprise: Reprise | undefine
   return (
     <button
       type="button"
+      ref={bouton}
       className="fenetre"
       data-chaine={id}
       aria-label={voix}
@@ -132,21 +98,28 @@ function Fenetre({ id, reprise: r }: { id: ChaineId; reprise: Reprise | undefine
         eclairer(false);
       }}
     >
-      <span className="nom titre-peint">{nom}</span>
       <span className="cadre" />
-      <span className="toile">
+      <span className={ensuite ? "toile vise" : "toile"}>
         {p && (
           <>
             <span className="fil">
               <i style={{ transform: `scaleX(${avancee})` }} />
               <b style={{ left: `${avancee * 100}%` }} />
             </span>
-            <span className="titre" ref={titre}>
-              {dit}
-            </span>
-            <span className="quand">
-              <span className="large">{vise && apres ? `Ensuite ${apres}` : long}</span>
-              <span className="etroit">{vise && apres ? apres : (deja ?? encore)}</span>
+            <span className="dit">
+              <span className="titre">{titre}</span>{" "}
+              <span className="quand">
+                <span className="large">{ensuite ? `Ensuite ${ensuite}` : long}</span>
+                <span className="etroit">{ensuite ?? deja ?? reste(p, t, true)}</span>
+                <span className="bref">
+                  {deja ?? (
+                    <>
+                      <span className="encore">encore </span>
+                      {minutes}
+                    </>
+                  )}
+                </span>
+              </span>
             </span>
           </>
         )}
@@ -155,19 +128,34 @@ function Fenetre({ id, reprise: r }: { id: ChaineId; reprise: Reprise | undefine
   );
 }
 
+/** Un store et les deux fenêtres qu'il abrite. */
+function Paire({ categorie }: { categorie: CategorieId }) {
+  const nom = useMagasin((e) => e.chaines?.[categorie].nom ?? "");
+  const reprises = useMagasin((e) => e.reprises);
+  return (
+    <section className="paire" data-categorie={categorie} aria-label={nom}>
+      <h2 className="nom">{nom}</h2>
+      {paireDe(categorie).map((id) => (
+        <Fenetre key={id} id={id} reprise={reprises[id]} />
+      ))}
+    </section>
+  );
+}
+
 export function Facade({ defileur }: { defileur: React.RefObject<HTMLElement | null> }) {
   const textes = useRef<HTMLDivElement>(null);
   const t = useHeure(PAS_MS);
   const vue = useMagasin((e) => e.vue);
   const pret = useMagasin((e) => e.chaines !== null);
-  const reprises = useMagasin((e) => e.reprises);
   const monde = useMagasin((e) =>
     e.chaines ? CHAINES.reduce((n, id) => n + (e.chaines?.[id].spectateurs ?? 0), 0) : 0,
   );
-  const { soleil, clair } = ambiance(t);
+  const etages = ETAGES[useForme() === "debout" ? "debout" : "large"];
+  const [fixe, figer] = useState(false);
+  const { soleil, clair } = ambiance(t, fixe);
 
   useEffect(() => {
-    let ecrite: Lieux["facade"]["repos"] | null = null;
+    let ecrite: Repos | null = null;
     return surLieux(({ facade }) => {
       const e = textes.current;
       if (!e) return;
@@ -175,6 +163,7 @@ export function Facade({ defileur }: { defileur: React.RefObject<HTMLElement | n
         ecrite = facade.repos;
         ecrireSur(e, ecrite, tele.immeuble?.debout ?? false);
       }
+      figer(tele.immeuble?.fixe ?? false);
       // Peints sur le mur : ils avancent avec lui, et disparaissent avec lui.
       const { x, y, echelle, opacite } = facade;
       e.style.transform = `translate(${x}px,${y}px) scale(${echelle})`;
@@ -190,7 +179,11 @@ export function Facade({ defileur }: { defileur: React.RefObject<HTMLElement | n
       <div ref={textes} className={`textes${soleil ? " soleil" : ""}${clair ? " clair" : ""}`}>
         <div className="ciel">
           <p className="horloge titre-peint">{pret ? heure(t) : ""}</p>
-          {foule && <p className="foule">{foule}</p>}
+          {foule && (
+            <p className="foule">
+              {foule} <span className="ou">devant la télé</span>
+            </p>
+          )}
           <button
             type="button"
             className="geste reglages"
@@ -202,8 +195,8 @@ export function Facade({ defileur }: { defileur: React.RefObject<HTMLElement | n
             <span>Réglages</span>
           </button>
         </div>
-        {CHAINES.map((id) => (
-          <Fenetre key={id} id={id} reprise={reprises[id]} />
+        {etages.map((c) => (
+          <Paire key={c} categorie={c} />
         ))}
       </div>
     </main>

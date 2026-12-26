@@ -3,7 +3,8 @@ import { type ChaineId } from "../api/types";
 import { useCourant, useHeure } from "../etat/crochets";
 import { useMagasin } from "../etat/magasin";
 import { type Cadre, type Lieux } from "../immeuble/contrat";
-import { MIRES } from "../linge/Tissu";
+import { mireDe } from "../linge/Tissu";
+import { fixeDe } from "../temps/grille";
 import { surLieux, tele, videos } from "../tele/poste";
 import "./ecran.css";
 
@@ -34,7 +35,7 @@ function Attente({ chaine }: { chaine: ChaineId }) {
   if (!la) return null;
   return (
     <div className="mire">
-      <img src={MIRES[chaine]} alt="" />
+      <img src={mireDe(chaine)} alt="" />
       <p className="titre-peint">L’image arrive</p>
     </div>
   );
@@ -44,7 +45,7 @@ function Attente({ chaine }: { chaine: ChaineId }) {
 function Fixe({ id, la }: { id: ChaineId; la: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const t = useHeure(5000);
-  const fixe = useMagasin((e) => e.chaines?.[id].fixe?.url);
+  const fixe = useMagasin((e) => e.chaines && fixeDe(e.chaines[id], t)?.url);
   const fond = useCourant(id, t)?.images.fond;
   const image = fixe ?? fond;
   useLayoutEffect(
@@ -170,7 +171,7 @@ export function Ecran() {
         {attend && <Attente key={`${chaine}/${depuis}`} chaine={chaine} />}
         {etat === "panne" && (
           <div className="mire pleine">
-            <img src={MIRES[chaine]} alt="" />
+            <img src={mireDe(chaine)} alt="" />
           </div>
         )}
       </div>

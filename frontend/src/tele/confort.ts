@@ -1,6 +1,6 @@
 /** Ce que l'appareil offre autour de la vidéo : veille, touches multimédia, plein écran, réveil. */
-import { type ChaineId } from "../api/types";
 import { ecrire, lire, useMagasin } from "../etat/magasin";
+import { nomNumerote } from "../temps/mots";
 import { type Tele } from "./tele";
 
 /** L'écran ne s'éteint pas pendant un film. */
@@ -71,12 +71,11 @@ function direAuSysteme(tele: Tele): () => void {
     const cle = p ? `${p.chaine}/${p.seq}` : "";
     if (cle === dit) return;
     dit = cle;
-    const nom = (id: ChaineId) => chaines?.[id].nom ?? "sousoutoon+";
     const image = p?.images.fond ?? p?.images.affiche;
     mediaSession.metadata = p
       ? new MediaMetadata({
           title: p.titre,
-          artist: nom(p.chaine),
+          artist: chaines ? nomNumerote(chaines[p.chaine].nom, p.chaine) : "sousoutoon+",
           album: "sousoutoon+",
           artwork: image ? [{ src: image }] : [],
         })

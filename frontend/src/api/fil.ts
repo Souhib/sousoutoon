@@ -23,7 +23,7 @@ interface Messages {
 }
 
 const ATTENTES_MS = [500, 1000, 2000, 4000, 8000, 15_000];
-/** Le serveur envoie une image fixe toutes les 10 s : un long silence veut dire un fil mort. */
+/** Il vient une image fixe toutes les 2 s, 12 s quand le serveur se ménage : un long silence veut dire un fil mort. */
 const SILENCE_MS = 45_000;
 const PATIENCE_MS = 3000;
 

@@ -22,12 +22,16 @@
   /* Avant que la scène ait dit où est le mur, ils s'empileraient tous dans le coin. */
   visibility: hidden;
 }
+/* Tout se tient en haut du ciel : le soir, près du toit, il est trop pâle pour nos lettres. */
 .ciel {
   position: absolute;
   z-index: 2;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
+  display: grid;
+  grid-template: "reglages horloge" "foule foule" / auto auto;
+  justify-content: end;
+  justify-items: end;
+  align-items: center;
+  column-gap: 0.4em;
   line-height: 1.1;
   text-shadow: 0 1px 6px #0b1c26b0;
 }
@@ -35,11 +39,12 @@
   font-size: calc(38px * var(--k, 1));
 }
 .ciel .foule {
+  grid-area: foule;
   font-size: max(16px, calc(17px * var(--k, 1)));
   margin-top: 0.15em;
 }
 .ciel .geste {
-  margin: 0.1em -0.9em 0 0;
+  grid-area: reglages;
   font-size: max(16px, calc(16.5px * var(--k, 1)));
 }
 .clair .ciel {
@@ -54,19 +59,25 @@
 .fenetre:focus {
   outline: none;
 }
-.fenetre .nom {
+/* Peint sur le store, devant les deux boutons qui se le partagent. */
+.textes .nom {
   position: absolute;
+  z-index: 1;
   display: grid;
   place-items: center;
   white-space: nowrap;
   padding-top: 0.28em;
-  font-size: var(--nom);
+  pointer-events: none;
 }
-.soleil .fenetre[data-chaine="dessins-animes"] .nom {
+.soleil [data-categorie="dessins-animes"] .nom {
   color: #130a03;
 }
-.fenetre .cadre {
+/* Les deux boutons se partagent le store par le milieu. Une image qui le dépasse d'un cheveu reste à son bouton. */
+.fenetre :is(.cadre, .toile) {
   position: absolute;
+  z-index: 1;
+}
+.fenetre .cadre {
   border-radius: 3px;
   transition: box-shadow 0.16s var(--sortie);
 }
@@ -76,33 +87,39 @@
     0 0 0 7px #000b;
 }
 .fenetre .toile {
-  position: absolute;
   display: flex;
   flex-direction: column;
   justify-content: center;
   padding: 0.1em calc(var(--quand) * 0.8) 0;
 }
+.fenetre .dit {
+  display: contents;
+}
+/* `--lettres` est la même pour les deux titres d'un store : voir toiles.ts. */
 .fenetre .titre {
   font-weight: 700;
-  font-size: var(--titre);
+  font-size: var(--lettres);
   line-height: 1.12;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
-/* Un titre long prend deux lignes, plus serrées, au lieu d'être coupé. */
-.fenetre .titre.long {
+.fenetre.long .titre {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  font-size: max(16px, calc(var(--titre) * 0.74));
+  overflow: hidden;
   line-height: 1.06;
   white-space: normal;
   text-wrap: balance;
 }
-.fenetre.basse .titre.long {
-  display: block;
-  white-space: nowrap;
+/* À côté d'un titre de deux lignes, celui d'une seule s'écrit sur la seconde, contre son horaire. */
+.deux .fenetre .dit {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: calc(var(--lettres) * 2 * 1.06 + var(--quand) * 1.22);
+}
+.deux .fenetre .titre {
+  line-height: 1.06;
 }
 .fenetre .quand {
   color: var(--chaux-2);
@@ -115,12 +132,57 @@
 .soleil .fenetre .quand {
   color: var(--chaux);
 }
-.fenetre .etroit,
-.fenetre.courte .large {
+.fenetre :is(.etroit, .bref),
+.courte .fenetre .large {
   display: none;
 }
-.fenetre.courte .etroit {
+.courte .fenetre .etroit {
   display: inline;
+}
+/* Sous un titre d'une ligne, le programme suivant a droit à deux. */
+.fenetre:not(.long) .vise .quand {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  text-wrap: balance;
+}
+
+/* Une toile basse n'a que deux lignes : un titre et ce qu'il en reste, ou un titre long et ce qu'il en reste au bout. */
+.basse .fenetre .toile {
+  padding-inline: 8px;
+}
+.basse .fenetre .dit {
+  display: block;
+  min-height: 0;
+  line-height: 1.12;
+  /* Au zoom 200 %, un seul mot peut dépasser la toile. */
+  overflow-wrap: anywhere;
+}
+.basse .fenetre :is(.titre, .quand) {
+  display: block;
+  line-height: inherit;
+}
+.basse .fenetre.long .dit {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  text-wrap: balance;
+}
+.basse .fenetre.long :is(.titre, .quand) {
+  display: inline;
+}
+.basse .fenetre.long .quand {
+  padding-left: 0.3em;
+}
+.basse .fenetre .bref {
+  display: inline;
+}
+.basse .fenetre .etroit,
+.basse .fenetre.long .encore,
+.basse .fenetre.muette .quand {
+  display: none;
 }
 .fenetre .fil {
   position: absolute;
@@ -147,11 +209,23 @@
   box-shadow: 0 1px 3px #000a;
 }
 
+/* Un petit ciel, téléphone couché ou zoom : tout sur la ligne de l'heure, la seule assez loin du toit, et à droite des antennes. */
+.ciel.petit {
+  display: flex;
+  flex-direction: row-reverse;
+  gap: 0.35em;
+}
+.ciel.petit .geste {
+  padding-inline: 8px;
+}
+.ciel.petit .foule {
+  margin: 0;
+}
+
 /* Téléphone debout : l'heure et les voisins tiennent sur une ligne, au-dessus de l'enseigne. */
 .ciel.debout {
   left: 0;
-  flex-direction: row;
-  align-items: center;
+  display: flex;
   gap: 0.6em;
   padding: max(6px, env(safe-area-inset-top)) 12px 0 calc(24px * var(--k, 1));
 }
@@ -168,7 +242,8 @@
   min-height: 44px;
   justify-content: center;
 }
-.ciel.debout .geste span {
+.ciel.petit .ou,
+.ciel:is(.debout, .petit) .geste span {
   position: absolute;
   clip-path: inset(50%);
 }

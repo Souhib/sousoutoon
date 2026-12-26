@@ -2,7 +2,7 @@
  * La géométrie des décors, en unités de scène. Tout vient de `mondes.json`, écrit par `outils/cartes.py` à
  * partir de la scène 3D : une fenêtre déplacée dans l'atelier l'est aussi ici.
  */
-import { CHAINES, type ChaineId } from "../api/types";
+import { type CategorieId, type ChaineId } from "../api/types";
 import { type Cadre } from "./contrat";
 import donnees from "./mondes.json";
 
@@ -29,7 +29,9 @@ export interface Monde extends Cartes {
 }
 
 export interface Facade extends Monde {
-  fenetres: Record<ChaineId, { image: Cadre; store: Cadre; panneau: Cadre }>;
+  /** Le lambrequin où s'écrit le nom, commun aux deux fenêtres d'une catégorie. */
+  stores: Record<CategorieId, Cadre>;
+  fenetres: Record<ChaineId, { image: Cadre; panneau: Cadre }>;
   /** Hauteurs où le ciel change de couleur, la dernière au ras du toit. */
   horizon: { haut: number; milieu: number; toit: number };
   fixes: { jour: string; nuit: string };
@@ -48,9 +50,6 @@ export interface Composition {
 }
 
 export const MONDES: { bureau: Composition; telephone: Composition } = donnees;
-
-export const parChaine = <T>(f: (id: ChaineId) => T): Record<ChaineId, T> =>
-  Object.fromEntries(CHAINES.map((id) => [id, f(id)])) as Record<ChaineId, T>;
 
 export const adresse = (fichier: string): string =>
   `${import.meta.env.BASE_URL}immeuble/${fichier}`;

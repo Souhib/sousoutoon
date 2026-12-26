@@ -1,4 +1,5 @@
-import { CHAINES, type ChaineId } from "../api/types";
+import { CHAINES } from "../api/chaines";
+import { type ChaineId } from "../api/types";
 import { type Vue } from "../immeuble/contrat";
 
 export type Adresse =

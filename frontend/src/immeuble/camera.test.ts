@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { CHAINES } from "../api/types";
+import { CHAINES } from "../api/chaines";
 import {
   cadrer,
   type Camera,
@@ -66,7 +66,7 @@ it("ne déplace aucun point d'arrêt : sinon, un saut à l'arrivée", () => {
   }
 });
 
-it("garde les cinq fenêtres entières à l'écran, ou à portée de doigt", () => {
+it("garde les dix fenêtres entières à l'écran, ou à portée de doigt", () => {
   for (const e of ECRANS) {
     const { facade } = estDebout(e) ? MONDES.telephone : MONDES.bureau;
     for (const id of CHAINES) {

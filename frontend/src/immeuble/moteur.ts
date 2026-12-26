@@ -2,7 +2,8 @@
  * Le moteur de la façade : tient la caméra, l'horloge et les décors, et dit à un peintre quoi peindre. Il ne
  * peint que si quelque chose a changé ; une façade au repos ne coûte rien.
  */
-import { CHAINES, type ChaineId, type Couleur } from "../api/types";
+import { categorieDe, CHAINES, parChaine } from "../api/chaines";
+import { type ChaineId, type Couleur } from "../api/types";
 import {
   borne,
   cadrer,
@@ -21,17 +22,17 @@ import {
   type CreerImmeuble,
   type EtatTele,
   type Immeuble,
-  type LieuChaine,
   type Lieux,
   type OptionsImmeuble,
   type OptionsVoyage,
+  type Repos,
   type Vue,
 } from "./contrat";
 import { Defilement } from "./defilement";
 import { type Disposition, disposer } from "./disposition";
 import { imageDe, reposer, situer } from "./lieux";
 import { eclairerFacade, eclairerPres } from "./lumiere";
-import { adresse, type Composition, MONDES, parChaine } from "./mondes";
+import { adresse, type Composition, MONDES } from "./mondes";
 import { type FenetrePeinte, type Peintre, type Tableau } from "./rendu";
 import { PeintreFixe } from "./rendu-fixe";
 import { PeintreWebGL } from "./rendu-webgl";
@@ -92,8 +93,8 @@ export class Moteur implements Immeuble {
   private disposition: Disposition;
   private vue: Vue = "facade";
   private position: Position;
-  /** Les fenêtres au repos : elles ne changent qu'avec l'écran. */
-  private repos: Record<ChaineId, LieuChaine>;
+  /** La façade au repos : elle ne change qu'avec l'écran. */
+  private repos: Repos;
   private situes: Lieux;
   /** Vrai dès qu'on a été placé quelque part : le premier ordre n'a pas de point de départ. */
   private place = false;
@@ -153,6 +154,10 @@ export class Moteur implements Immeuble {
     return estDebout(this.ecran);
   }
 
+  get fixe(): boolean {
+    return !this.peintre || !this.atelier.webgl;
+  }
+
   aller(vue: Vue, chaine: ChaineId | null, options: OptionsVoyage = {}): Promise<boolean> {
     if (this.detruit) return Promise.resolve(false);
     const id = chaine ?? this.position.chaine;
@@ -175,7 +180,9 @@ export class Moteur implements Immeuble {
           ? "entree"
           : id === this.position.chaine
             ? "suite"
-            : "changement";
+            : categorieDe(id) === categorieDe(this.position.chaine)
+              ? "jumelle"
+              : "changement";
     if (allure === "suite" && this.debout && !this.deplacement) {
       this.vue = vue; // debout, la suite se lit sous le film, au même endroit : rien ne bouge
       this.poser(this.destination(vue, id));
@@ -271,7 +278,7 @@ export class Moteur implements Immeuble {
   private async commencer(): Promise<void> {
     this.peintre = this.atelier.ouvrir(this.toile);
     this.montrerToile(true);
-    this.teles.confier(this.peintre, this.debout);
+    this.teles.confier(this.peintre, this.composition.facade);
     await this.peintre.charger(this.composition.facade);
     this.leverRideau = true;
     this.demander();
@@ -298,8 +305,8 @@ export class Moteur implements Immeuble {
     e.preventDefault(); // sans quoi le navigateur ne le rend jamais
     this.peintre = null;
     this.montrerToile(false);
-    this.teles.confier(null, this.debout);
-    this.demander();
+    this.teles.confier(null, this.composition.facade);
+    this.poser(this.position); // les textes écrits dessus changent peut-être d'encre
   };
 
   private readonly retrouver = (): void => {
@@ -310,10 +317,10 @@ export class Moteur implements Immeuble {
     }
     this.apparition = 0;
     this.montrerToile(true);
-    this.teles.confier(this.peintre, this.debout);
+    this.teles.confier(this.peintre, this.composition.facade);
     this.charger("facade");
     if (this.vue !== "facade") this.charger(this.vue);
-    this.demander();
+    this.poser(this.position);
   };
 
   // --- déplacements ---------------------------------------------------------------------------------------
@@ -479,7 +486,9 @@ export class Moteur implements Immeuble {
 
   private montrerFenetre(chaine: ChaineId): void {
     if (!defile(this.ecran)) return;
-    const { store, panneau } = this.composition.facade.fenetres[chaine];
+    const { stores, fenetres } = this.composition.facade;
+    const store = stores[categorieDe(chaine)];
+    const { panneau } = fenetres[chaine];
     const { k } = repos(this.composition.facade, this.ecran);
     this.defilement.montrer((store.y - 40) * k, (panneau.y + panneau.h + 16) * k, this.ecran.h);
   }
@@ -517,7 +526,7 @@ export class Moteur implements Immeuble {
       this.peintre?.liberer(ancienne.facade);
       this.peintre?.liberer(ancienne.pres);
       this.apparition = 0;
-      this.teles.confier(this.peintre, this.debout);
+      this.teles.confier(this.peintre, this.composition.facade);
       this.charger("facade");
       if (this.vue !== "facade") this.charger(this.vue);
       if (this.vue === "facade") this.montrerFenetre(this.position.chaine);

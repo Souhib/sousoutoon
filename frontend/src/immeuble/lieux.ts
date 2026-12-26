@@ -1,9 +1,10 @@
 /** Où tombe chaque chose à l'écran, pour ce qui se pose sur la scène ou derrière elle. */
-import { type ChaineId } from "../api/types";
+import { categorieDe, numeroDe, parCategorie, parChaine } from "../api/chaines";
+import { CATEGORIES, type CategorieId, type ChaineId } from "../api/types";
 import { cadrer, type Ecran, projeter, repos } from "./camera";
-import { type Cadre, type LieuChaine, type Lieux } from "./contrat";
+import { type Cadre, type Lieux, type Repos } from "./contrat";
 import { type Disposition } from "./disposition";
-import { type Facade, parChaine } from "./mondes";
+import { type Facade } from "./mondes";
 import { type Position } from "./voyage";
 
 /** L'image d'une chaîne, exactement en 16:9 : elle déborde d'un cheveu sous le montant de la fenêtre. */
@@ -12,24 +13,53 @@ export const imageDe = (f: Facade, p: Position, chaine: ChaineId): Cadre => {
   return { ...r, h: (r.l * 9) / 16 };
 };
 
-/** Les fenêtres au repos, en haut de la course. */
-export const reposer = (f: Facade, e: Ecran): Record<ChaineId, LieuChaine> => {
+/** La façade au repos, en haut de sa course. */
+export const reposer = (f: Facade, e: Ecran): Repos => {
   const camera = repos(f, e);
-  return parChaine((id) => {
-    const { image, store, panneau } = f.fenetres[id];
-    return {
-      image: projeter(image, camera),
-      store: projeter(store, camera),
-      panneau: projeter(panneau, camera),
-    };
-  });
+  return {
+    echelle: camera.k,
+    toit: f.horizon.toit * camera.k + camera.y,
+    stores: parCategorie((c) => projeter(f.stores[c], camera)),
+    fenetres: parChaine((id) => {
+      const { image, panneau } = f.fenetres[id];
+      return { image: projeter(image, camera), panneau: projeter(panneau, camera) };
+    }),
+  };
+};
+
+/**
+ * Ce que couvre le bouton d'une chaîne : sa toile, sa fenêtre, et sa moitié du store commun. Les deux se rejoignent au
+ * milieu du nom : c'est là qu'on vise, il ne faut pas y tomber entre les deux.
+ */
+export const priseDe = (r: Repos, id: ChaineId): Cadre => {
+  const { panneau } = r.fenetres[id];
+  const store = r.stores[categorieDe(id)];
+  const milieu = store.x + store.l / 2;
+  const [x, bout] = numeroDe(id) === 1 ? [panneau.x, milieu] : [milieu, panneau.x + panneau.l];
+  const y = store.y - store.h * 0.4;
+  return { x, y, l: bout - x, h: panneau.y + panneau.h - y };
+};
+
+/** Les stores dans l'ordre où l'œil les trouve : étage par étage, chacun de gauche à droite. */
+export const parEtages = ({ stores, fenetres }: Facade): CategorieId[] => {
+  const etages: CategorieId[][] = [];
+  let bas = -Infinity;
+  for (const c of [...CATEGORIES].sort((a, b) => stores[a].y - stores[b].y)) {
+    if (stores[c].y > bas) {
+      const { panneau } = fenetres[c];
+      bas = panneau.y + panneau.h;
+      etages.push([]);
+    }
+    etages.at(-1)?.push(c);
+  }
+  return etages.flatMap((e) => e.sort((a, b) => stores[a].x - stores[b].x));
 };
 
 export interface Vu {
   facade: Facade;
   disposition: Disposition;
   ecran: Ecran;
-  repos: Record<ChaineId, LieuChaine>;
+  repos: Repos;
   position: Position;
   /** Le cadre du film à l'arrivée. */
   film: Cadre;

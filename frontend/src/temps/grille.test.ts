@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { grille, MIN, NEUF_HEURES as T } from "../essais/fabrique";
+import { chaines, grille, MIN, NEUF_HEURES as T } from "../essais/fabrique";
 import {
   aVenir,
   corde,
   dansLeTampon,
   enCours,
   estAPreparer,
+  fixeDe,
   positionDirecte,
   situer,
 } from "./grille";
@@ -23,6 +24,22 @@ describe("ce qui passe", () => {
     expect(enCours(G, T - 1)).toBeNull();
     expect(enCours(G, T + 200 * MIN)).toBeNull();
     expect(enCours([], T)).toBeNull();
+  });
+
+  it("ne montre pas l'image du programme d'avant, sauf s'il n'y a rien à mettre à la place", () => {
+    const fixe = (min: number) => ({
+      url: "/fixes/a",
+      prise_ms: T + min * MIN,
+      couleur: [9, 9, 9] as [number, number, number],
+    });
+    const { films } = chaines([60, 30]);
+    const prise = (min: number) => fixeDe({ ...films, fixe: fixe(min) }, T + 61 * MIN);
+    expect(prise(59)).toBeNull();
+    expect(prise(60)?.url).toBe("/fixes/a");
+    const sansFond = films.passages.map((p) => ({ ...p, images: { ...p.images, fond: null } }));
+    const nu = { ...films, passages: sansFond, fixe: fixe(59) };
+    expect(fixeDe(nu, T + 61 * MIN)?.url).toBe("/fixes/a");
+    expect(fixeDe({ ...films, passages: [], fixe: fixe(59) }, T)?.url).toBe("/fixes/a");
   });
 
   it("annonce la suite sans le programme en cours", () => {

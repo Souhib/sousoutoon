@@ -1,5 +1,5 @@
 /** La grille, sans horloge ni réseau : tout se déduit d'une liste de programmes et d'une heure. */
-import { type Passage } from "../api/types";
+import { type Chaine, type Fixe, type Passage } from "../api/types";
 
 /**
  * Sous ce retard, on est « en direct » : le temps d'ouvrir un flux et un bref accroc ne doivent pas
@@ -12,6 +12,16 @@ export const duree = (p: Passage): number => p.fin_ms - p.debut_ms;
 /** Le programme à l'antenne, même si le serveur n'a pas encore annoncé le changement. */
 export function enCours(passages: readonly Passage[], t: number): Passage | null {
   return passages.find((p) => p.debut_ms <= t && t < p.fin_ms) ?? null;
+}
+
+/**
+ * L'image fixe d'une chaîne, sauf si elle date du programme d'avant : la prochaine peut tarder vingt secondes, et
+ * l'image du nouveau programme en tient lieu.
+ */
+export function fixeDe(c: Chaine, t: number): Fixe | null {
+  const p = enCours(c.passages, t);
+  const perimee = c.fixe && p?.images.fond && c.fixe.prise_ms < p.debut_ms;
+  return perimee ? null : c.fixe;
 }
 
 /** Les programmes à venir, dans l'ordre. */

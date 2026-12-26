@@ -107,9 +107,12 @@ export interface Ambiance {
 /** Mesuré sur la scène : au-delà, l'encre se lit mieux que la chaux sur la toile orange. */
 const PLEIN_SOLEIL = 1.1;
 
-/** Ce que les textes posés sur la scène doivent savoir de la lumière. */
-export const ambiance = (ms: number): Ambiance => {
+/** Ce que les textes posés sur la scène doivent savoir de la lumière. Sur l'immeuble `fixe`, c'est son image qui la donne. */
+export const ambiance = (ms: number, fixe: boolean): Ambiance => {
   const c = ciel(ms);
   const [r, v, b] = c.couleurs[0].map((x) => (x / 255) ** 2.2) as Couleur;
-  return { soleil: c.soleil > PLEIN_SOLEIL, clair: 0.2126 * r + 0.7152 * v + 0.0722 * b > 0.175 };
+  return {
+    soleil: fixe ? estJour(c) : c.soleil > PLEIN_SOLEIL,
+    clair: 0.2126 * r + 0.7152 * v + 0.0722 * b > 0.175,
+  };
 };

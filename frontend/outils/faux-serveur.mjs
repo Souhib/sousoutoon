@@ -15,7 +15,8 @@
  *   /faux/etat                         séances ouvertes, requêtes reçues, heure simulée
  *   /faux/avancer?s=600                avance l'horloge du serveur
  *   /faux/avant-fin?chaine=films&s=20  se place 20 s avant la fin du programme en cours
- *   /faux/programmer?chaine=films&n=3&s=1500   met le programme n (à partir de 0) à l'antenne depuis 1500 s
+ *   /faux/programmer?chaine=films&n=3&s=1500   met le programme n (à partir de 0) à l'antenne depuis 1500 s ;
+ *                                      l'autre chaîne de la catégorie suit, un demi-tour plus loin
  *   /faux/vitesse?x=60                 accélère la grille (la vidéo, elle, reste à vitesse réelle)
  *   /faux/refus?code=complet&fois=2    complet, illisible, inconnu, interdit, interne ; fois=0 annule
  *   /faux/abime?chaine=films           le programme en cours de cette chaîne ne s'ouvre plus
@@ -49,14 +50,26 @@ const SEMAINE_MS = 7 * 86400e3;
 /** Le programme suivant s'ouvre un peu avant l'heure, pour enchaîner sans attente. */
 const PREPARATION_MS = 30e3;
 
-const CHAINES = JSON.parse(readFileSync(join(EXEMPLES, "programmes.json"), "utf8"));
-/** À cette heure de référence, chaque chaîne est à un endroit différent de son cycle. */
+const CATEGORIES = JSON.parse(readFileSync(join(EXEMPLES, "programmes.json"), "utf8"));
+/** À cette heure de référence, chaque catégorie est à un endroit différent de son cycle. */
 const REFERENCE = Date.UTC(2026, 0, 1, 20, 0, 0);
 const DEPARTS = { series: 34, animes: 9, "dessins-animes": 17, films: 158, spectacles: 71 };
-for (const c of CHAINES) {
+for (const c of CATEGORIES) {
   c.cycle_ms = c.programmes.reduce((s, p) => s + p.duree_s * 1000, 0);
   c.zero = REFERENCE - DEPARTS[c.id] * 60e3;
 }
+/** Les deux chaînes d'une catégorie jouent le même cycle à un demi-tour l'une de l'autre : jamais le même titre à la fois. */
+const CHAINES = CATEGORIES.flatMap((categorie) =>
+  [1, 2].map((numero) => ({
+    id: numero === 1 ? categorie.id : `${categorie.id}-2`,
+    categorie,
+    numero,
+    programmes: categorie.programmes,
+    avance_ms: (numero - 1) * Math.round(categorie.cycle_ms / 2),
+  })),
+);
+/** Le début du tour zéro de cette chaîne. */
+const zero = (chaine) => chaine.categorie.zero - chaine.avance_ms;
 
 /* ---------------------------------------------------------------- l'état */
 
@@ -69,7 +82,7 @@ const neuf = () => ({
   courts: new Map(),
   lenteur: 0,
   coupure: { quoi: "sse", jusqua: 0 },
-  voisins: { series: 2, animes: 1, "dessins-animes": 0, films: 3, spectacles: 0 },
+  voisins: { series: 2, "animes-2": 2, "dessins-animes": 1, films: 3, "films-2": 1 },
   requetes: {},
 });
 let etat = neuf();
@@ -91,7 +104,7 @@ function passage(chaine, seq) {
   const tour = Math.floor(seq / n);
   const i = seq - tour * n;
   const p = chaine.programmes[i];
-  let debut = chaine.zero + tour * chaine.cycle_ms;
+  let debut = zero(chaine) + tour * chaine.categorie.cycle_ms;
   for (let k = 0; k < i; k++) debut += chaine.programmes[k].duree_s * 1000;
   return {
     seq,
@@ -117,27 +130,33 @@ function passage(chaine, seq) {
 
 function seqEnCours(chaine, t) {
   const n = chaine.programmes.length;
-  let seq = Math.floor((t - chaine.zero) / chaine.cycle_ms) * n;
+  let seq = Math.floor((t - zero(chaine)) / chaine.categorie.cycle_ms) * n;
   while (passage(chaine, seq).fin_ms <= t) seq++;
   return seq;
 }
 
-const PAS_FIXE_MS = 10e3;
+/** Une prise toutes les deux secondes, chaque chaîne à son tour : vingt secondes pour les dix. */
+const PAS_FIXE_MS = 2e3;
+const TOUR_FIXES_MS = CHAINES.length * PAS_FIXE_MS;
 function fixe(chaine, t) {
   const seq = seqEnCours(chaine, t);
   const p = chaine.programmes[seq % chaine.programmes.length];
-  const k = Math.floor(t / PAS_FIXE_MS);
+  const retard = CHAINES.indexOf(chaine) * PAS_FIXE_MS;
+  const k = Math.floor((t - retard) / TOUR_FIXES_MS);
   const [fichier, couleur] = p.plans[k % p.plans.length];
-  return { url: `/fixes/${chaine.id}/${k}/${fichier}`, prise_ms: k * PAS_FIXE_MS, couleur };
+  const prise_ms = k * TOUR_FIXES_MS + retard;
+  return { url: `/fixes/${chaine.id}/${k}/${fichier}`, prise_ms, couleur };
 }
 
 function voirChaine(chaine, t) {
   const seq = seqEnCours(chaine, t);
   return {
     id: chaine.id,
-    nom: chaine.nom,
+    categorie: chaine.categorie.id,
+    numero: chaine.numero,
+    nom: chaine.categorie.nom,
     passages: Array.from({ length: 12 }, (_, i) => passage(chaine, seq + i)),
-    spectateurs: etat.voisins[chaine.id],
+    spectateurs: etat.voisins[chaine.id] ?? 0,
     fixe: fixe(chaine, t),
   };
 }
@@ -171,10 +190,15 @@ setInterval(() => {
     vus[c.id] = seq;
   }
 }, 250);
+const prises = {};
 setInterval(() => {
   const t = maintenant();
-  for (const c of CHAINES) envoyer("fixe", { chaine: c.id, fixe: fixe(c, t) });
-}, PAS_FIXE_MS);
+  for (const c of CHAINES) {
+    const f = fixe(c, t);
+    if (prises[c.id] !== f.url) envoyer("fixe", { chaine: c.id, fixe: f });
+    prises[c.id] = f.url;
+  }
+}, 250);
 setInterval(() => {
   for (const [j, s] of seances) if (Date.now() - s.vue > 60e3) seances.delete(j);
 }, 5e3);
@@ -196,8 +220,9 @@ const REFUS = {
 };
 
 function pistes(chaine) {
-  const vo = chaine.id === "animes" ? ["ja", "Japonais"] : ["en", "Anglais"];
-  const seule = chaine.id === "dessins-animes" || chaine.id === "spectacles";
+  const { id } = chaine.categorie;
+  const vo = id === "animes" ? ["ja", "Japonais"] : ["en", "Anglais"];
+  const seule = id === "dessins-animes" || id === "spectacles";
   const audios = [{ index: 1, langue: "fr", nom: "Français" }];
   if (!seule) audios.push({ index: 2, langue: vo[0], nom: vo[1] });
   const st = (index, langue, nom, genre, force) => ({ index, langue, nom, genre, force });
@@ -208,7 +233,7 @@ function pistes(chaine) {
         st(4, "fr", "Français", "texte", false),
         st(5, "en", "Anglais", "texte", false),
       ];
-  if (chaine.id === "films") sousTitres.push(st(6, "fr", "Français (image)", "image", false));
+  if (id === "films") sousTitres.push(st(6, "fr", "Français (image)", "image", false));
   return { audios, sousTitres };
 }
 
@@ -456,7 +481,8 @@ async function fichier(r, racine, chemin, entetes) {
 }
 
 function commande(nom, p) {
-  const chaine = CHAINES.find((c) => c.id === p.get("chaine")) ?? CHAINES[3];
+  const chaine = CHAINES.find((c) => c.id === (p.get("chaine") ?? "films"));
+  if (!chaine) throw REFUS.inconnu();
   const n = (cle, defaut) => Number(p.get(cle) ?? defaut);
   const decaler = (ms) => {
     etat.decalage += ms;
@@ -468,11 +494,11 @@ function commande(nom, p) {
     const t = maintenant();
     decaler(passage(chaine, seqEnCours(chaine, t)).fin_ms - n("s", 20) * 1000 - t);
   } else if (nom === "programmer") {
-    const { programmes } = chaine;
+    const { categorie, programmes } = chaine;
     const avant = programmes.slice(0, n("n", 0) % programmes.length);
     const deja = avant.reduce((s, p) => s + p.duree_s, 0) + n("s", 0);
-    // Cent tours d'avance : le rang ne redevient jamais négatif.
-    chaine.zero = maintenant() - deja * 1000 - 100 * chaine.cycle_ms;
+    // Cent tours d'avance : le rang ne redevient jamais négatif. Sa jumelle se cale avec elle.
+    categorie.zero = maintenant() - deja * 1000 + chaine.avance_ms - 100 * categorie.cycle_ms;
     seances.clear();
     vus = {};
     rediffuser();

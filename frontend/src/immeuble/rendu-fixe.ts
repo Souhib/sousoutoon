@@ -1,5 +1,6 @@
 /** Le peintre sans WebGL : une image de l'immeuble, de jour ou de nuit, et les télés dessinées derrière. */
-import { CHAINES, type ChaineId } from "../api/types";
+import { CHAINES } from "../api/chaines";
+import { type ChaineId } from "../api/types";
 import { projeter } from "./camera";
 import { estJour } from "./ciel";
 import { type Cadre } from "./contrat";

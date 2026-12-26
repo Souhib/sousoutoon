@@ -2,13 +2,14 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type DemandeSeance } from "../api/types";
 import { etatInitial, useMagasin } from "../etat/magasin";
+import type * as Immeuble from "../immeuble";
 import { heure } from "../temps/mots";
 import { chaines, NEUF_HEURES as T, seance } from "./fabrique";
-import { creerImmeubleEssai, dire } from "./immeuble";
+import { creerImmeubleEssai, dire, montree } from "./immeuble";
 
 /* Ce que jsdom n'a pas. La page entière tourne, avec des rectangles pour décor et des vidéos muettes. */
-vi.mock("../immeuble", () => ({
-  ambiance: () => ({ soleil: false, clair: false }),
+vi.mock("../immeuble", async () => ({
+  ...(await vi.importActual<typeof Immeuble>("../immeuble")),
   creerImmeuble: creerImmeubleEssai,
   creerImmeubleFixe: creerImmeubleEssai,
 }));
@@ -159,18 +160,20 @@ describe("la page entière", () => {
   it("va de la façade au film, à la suite, et retour", async () => {
     await allumer();
 
-    const films = screen.getByRole("button", { name: /^Films/ });
+    const films = screen.getByRole("button", { name: /^Films.1/ });
     expect(films.getAttribute("aria-label")).toMatch(/Programme 100, commencé à 21.h.00/);
     // La toile est trop étroite pour la phrase longue : la viser ne doit pas la lui rendre.
-    expect(films.classList).toContain("courte");
+    expect(films.closest(".paire")?.classList).toContain("courte");
     fireEvent.pointerEnter(films);
-    expect(within(films).getByText(/^Ensuite à 22.h.00, Programme 101$/)).toBeTruthy();
-    expect(films.classList).toContain("courte");
+    expect(films.querySelector(".large")?.textContent).toMatch(
+      /^Ensuite à 22.h.00, Programme 101$/,
+    );
+    expect(films.closest(".paire")?.classList).toContain("courte");
     fireEvent.click(films);
     await laisser();
     expect(location.pathname).toBe("/films");
     const film = screen.getByRole("main", { name: "L’écran" });
-    expect(within(film).getByRole("heading").textContent).toBe("Programme 100");
+    expect(within(film).getByRole("heading", { level: 1 }).textContent).toBe("Programme 100");
     expect(within(film).getByText(/En direct, encore 40.min/)).toBeTruthy();
     expect(useMagasin.getState().lecture?.etat.quoi).toBe("lecture");
 
@@ -206,7 +209,7 @@ describe("la page entière", () => {
     await allumer();
     const ecran = document.querySelector<HTMLElement>(".ecran");
     expect(ecran?.hidden).toBe(true);
-    await entrer(/^Films/);
+    await entrer(/^Films.1/);
     // La caméra passe par l'échelle de la façade, la fenêtre d'arrivée est déjà ouverte.
     act(() => {
       dire({ avancee: 0 });
@@ -257,20 +260,124 @@ describe("à la télécommande", () => {
 
   it("change de chaîne aux chiffres d'un clavier français", async () => {
     await allumer();
-    await entrer(/^Films/);
+    await entrer(/^Films.1/);
     fireEvent.keyDown(document.body, { key: "&", code: "Digit1" });
     await laisser(1000);
     expect(location.pathname).toBe("/series");
     fireEvent.keyDown(document.body, { key: "2", code: "Numpad2" });
     await laisser(1000);
     expect(location.pathname).toBe("/animes");
+    // La même touche encore : l'autre fenêtre sous le même store.
+    fireEvent.keyDown(document.body, { key: "2", code: "Numpad2" });
+    await laisser(1000);
+    expect(location.pathname).toBe("/animes-2");
+  });
+});
+
+describe("une touche tenue", () => {
+  const tenir = async (key: string, code = "") => {
+    fireEvent.keyDown(document.body, { key, code });
+    for (let i = 0; i < 5; i++) fireEvent.keyDown(document.body, { key, code, repeat: true });
+    await laisser(1000);
+  };
+
+  it("ne passe qu'une fois à l'autre fenêtre du store", async () => {
+    await allumer();
+    await entrer(/^Films.1/);
+    await tenir("&", "Digit1");
+    expect(location.pathname).toBe("/series");
+    await tenir("&", "Digit1");
+    expect(location.pathname).toBe("/series-2");
+  });
+
+  it("ne coupe et ne recule qu'une fois, mais continue de changer de chaîne", async () => {
+    await allumer();
+    await entrer(/^Films.1/);
+    await tenir("m");
+    expect(useMagasin.getState().muet).toBe(true);
+    await tenir("ChannelUp");
+    expect(location.pathname).toBe("/animes");
+    const { tele } = await import("../tele/poste");
+    act(() => {
+      tele.voirSuite();
+    });
+    await laisser();
+    await tenir("Backspace");
+    expect(location.pathname).toBe("/animes");
+  });
+});
+
+describe("un store, deux fenêtres", () => {
+  it.each([
+    ["d'un ordinateur", 1440, 900, ["Séries", "Films"]],
+    ["d'un téléphone debout", 390, 844, ["Films", "Séries"]],
+  ])("sur la façade %s, le tabulateur suit ce qu'on voit", async (_, l, h, haut) => {
+    vi.stubGlobal("innerWidth", l);
+    vi.stubGlobal("innerHeight", h);
+    await allumer();
+    const facade = screen.getByRole("main", { name: "L’immeuble" });
+    const dits = within(facade)
+      .getAllByRole("button")
+      .map((b) => (b.getAttribute("aria-label") ?? b.textContent).split(/\s:/)[0]);
+    const stores = [...haut, "Animés", "Dessins animés", "Spectacles"];
+    expect(dits.map((d) => d?.replace(/\s/g, " "))).toEqual([
+      "Réglages",
+      ...stores.flatMap((s) => [`${s} 1`, `${s} 2`]),
+    ]);
+  });
+
+  it("sur la façade, écrit le nom une fois, et nomme chaque fenêtre à qui ne voit pas", async () => {
+    await allumer();
+    const paires = within(screen.getByRole("main", { name: "L’immeuble" })).getAllByRole("region");
+    expect(paires).toHaveLength(5);
+    for (const p of paires) {
+      const nom = within(p).getByRole("heading").textContent;
+      const dits = within(p)
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label")?.split(/\s:/)[0]?.replace(/\s/g, " "));
+      expect(dits).toEqual([`${nom} 1`, `${nom} 2`]);
+    }
+  });
+
+  it("devant l'écran, dit laquelle on regarde et mène aux neuf autres", async () => {
+    await allumer();
+    await entrer(/^Films.2/);
+    expect(location.pathname).toBe("/films-2");
+    expect(document.title).toMatch(/Films.2/);
+    const stores = screen.getByRole("navigation", { name: "Chaînes" });
+    const films = within(stores).getByRole("region", { name: "Films" });
+    expect(within(films).getByRole("heading").textContent).toMatch(/^Films.2$/);
+    expect(within(stores).getByRole("heading", { name: "Séries" })).toBeTruthy();
+    const antennes = within(stores).getAllByRole("button");
+    expect(antennes).toHaveLength(10);
+    expect(antennes.filter((b) => b.getAttribute("aria-current") === "true")).toEqual([
+      within(films).getByRole("button", { name: /^Films.2/ }),
+    ]);
+    fireEvent.click(within(films).getByRole("button", { name: /^Films.1/ }));
+    await laisser(1000);
+    expect(location.pathname).toBe("/films");
+  });
+
+  it("d'un serveur qui n'a que cinq chaînes, laisse éteintes celles qu'il ne connaît pas", async () => {
+    const { App } = await import("../App");
+    render(<App />);
+    const cinq = Object.values(GRILLE).filter((c) => c.numero === 1);
+    antenne(maintenant, Object.fromEntries(cinq.map((c) => [c.id, c])) as typeof GRILLE);
+    await laisser();
+    const deux = screen.getByRole("button", { name: /^Films.2$/ });
+    expect(deux.textContent).toBe("");
+    // Éteinte pour de bon : sans couleur, la scène l'éclairerait en gris, comme une image qui tarde.
+    expect(montree("films-2")).toMatchObject({ image: null, couleur: [0, 0, 0] });
+    expect(montree("films")).toMatchObject({ couleur: null });
+    await entrer(/^Films.1/);
+    expect(useMagasin.getState().lecture?.etat.quoi).toBe("lecture");
   });
 });
 
 describe("l'écriteau « trop de monde »", () => {
   it("ne compte pas les secondes à voix haute", async () => {
     await allumer();
-    await entrer(/^Films/);
+    await entrer(/^Films.1/);
     const { lecture } = useMagasin.getState();
     act(() => {
       useMagasin.setState({
@@ -294,7 +401,7 @@ describe("l'écriteau « trop de monde »", () => {
 describe("une image finie avant l'heure", () => {
   it("dit quand vient la suite, tant qu'on est devant l'écran", async () => {
     await allumer();
-    await entrer(/^Films/);
+    await entrer(/^Films.1/);
     const { lecture } = useMagasin.getState();
     const { fin_ms } = lecture!.passage!;
     const dit = () => document.querySelector(".annonces")?.textContent ?? "";
@@ -333,7 +440,7 @@ describe("la suite, téléphone debout", () => {
   it("dit d'abord ce qu'on regarde, avec sa fiche", async () => {
     await allumer();
     antenne(maintenant, episodes());
-    await entrer(/^Dessins animés/);
+    await entrer(/^Dessins animés.1/);
     const film = screen.getByRole("main", { name: "L’écran" });
     act(() => {
       const { lecture } = useMagasin.getState();
@@ -360,7 +467,7 @@ describe("la suite, téléphone debout", () => {
 
   it("en différé, propose de rejoindre le programme qui passe, pas seulement de le reprendre", async () => {
     await allumer();
-    await entrer(/^Films/);
+    await entrer(/^Films.1/);
     const { tele } = await import("../tele/poste");
     act(() => {
       tele.auDebut();
@@ -413,7 +520,7 @@ describe("un hors-série", () => {
     antenne(maintenant, { ...GRILLE, series: { ...GRILLE.series, passages } });
     jamaisDeSaison();
 
-    await entrer(/^Séries/);
+    await entrer(/^Séries.1/);
     act(() => {
       const { lecture } = useMagasin.getState();
       const passage = { ...lecture!.passage!, ...HORS_SERIE };

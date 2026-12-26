@@ -1,10 +1,11 @@
-/** L'état des cinq télés : ce qu'elles montrent, la lumière qu'elles jettent, et qui les regarde. */
-import { CHAINES, type ChaineId, type Couleur } from "../api/types";
+/** L'état des dix télés : ce qu'elles montrent, la lumière qu'elles jettent, et qui les regarde. */
+import { CHAINES, parChaine } from "../api/chaines";
+import { type ChaineId, type Couleur } from "../api/types";
 import { type EtatTele } from "./contrat";
 import { lineaire, type Lumiere } from "./lumiere";
-import { parChaine } from "./mondes";
+import { type Facade } from "./mondes";
 import { type Peintre, type Vignette } from "./rendu";
-import { BANDE, Canape, FENETRE, HAUTEUR } from "./silhouettes";
+import { BANDE, Canape, FENETRE, hauteurPour } from "./silhouettes";
 
 const VIGNETTE = { l: 960, h: 540 };
 const FONDU_MS = 700;
@@ -100,14 +101,13 @@ export class Teles {
   }
 
   /** Repart avec un peintre neuf (contexte revenu, écran tourné), ou sans peintre. */
-  confier(peintre: Peintre | null, debout: boolean): void {
+  confier(peintre: Peintre | null, facade: Facade): void {
     this.peintre = peintre;
     for (const id of CHAINES) {
       const t = this.teles[id];
       t.posee = null;
       t.gensEnMouvement = true;
-      // sur téléphone, les quatre petites fenêtres ont des gens plus petits
-      t.canape.hauteur = debout && id !== "films" ? HAUTEUR.petite : HAUTEUR.grande;
+      t.canape.hauteur = hauteurPour(facade.fenetres[id].image.l);
       this.charger(id);
     }
   }

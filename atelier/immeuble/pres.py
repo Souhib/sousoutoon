@@ -9,7 +9,7 @@
 # donc de cadre qu'au-dessus et au-dessous, et le moteur étire le volet selon la hauteur de l'écran.
 import sys
 src=open('scene.py').read()
-tete=src[:src.index("k=1. if BUR else .92")];queue=src[src.index("# --- textures peintes"):src.index("if __name__")]
+tete=src[:src.index("bal={}")];queue=src[src.index("# --- textures peintes"):src.index("if __name__")]
 F0=sys.argv[1];sys.argv[1]='bureau' if F0=='pres-bureau' else 'mobile'
 exec(tete)
 FORMAT=F0
@@ -45,9 +45,8 @@ else:
     r=[0,334,390,256];xa,xb=X(-34),X(424);volet(xa,xb,Y(r[1]+r[3]),Y(r[1]),.10,7);ui['panneau']=r
     ui['corde']=[-10,640,400,640]
 met('mur',extrude(sbox(XG,YB,XD,YH).difference(unary_union(trous)),-.24,0.))
-TOIT=-500;U=[]
+TOIT=-500;U=[];PIED=1e9 # ni toit, ni balcons, ni soubassement à cette hauteur
 queue=queue.replace("'mur2':","'joint':'#16324f','mur2':").replace("W/PPU/2.4,H/PPU/2.4","W/PPU/1.15,H/PPU/1.15").replace(".022*(1 if BUR else 1.4)",".009")
-queue=queue.replace("yy>(SH+ (60 if BUR else 20))","yy>1e9") # pas de soubassement à cette hauteur
 exec(queue)
 def lampes_():
     d={'tv':rect_em(b,-.18,[5,0,0])};A=(x1-x0)*(y1-y0);n=48;qq=np.random.default_rng(2)

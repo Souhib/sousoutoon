@@ -115,6 +115,23 @@ it("va, change de chaîne en 1,15 s, et revient", async () => {
   expect(m.lieux().avancee).toBe(0);
 });
 
+it("passe chez la jumelle d'un pas de côté, en 0,7 s et sans s'éloigner du mur", async () => {
+  const { m } = await monter();
+  await m.aller("regarder", "films");
+  let recul = 0;
+  m.surLieux((l) => (recul = Math.max(recul, 1 - l.images["films-2"].l / 1440)));
+  let fini = false;
+  void m.aller("regarder", "films-2").then(() => (fini = true));
+  await avancer(640);
+  expect(fini).toBe(false);
+  await avancer(100);
+  expect(fini).toBe(true);
+  expect(m.lieux().ecran.l).toBeCloseTo(1440);
+  // De quoi voir le montant entre les deux fenêtres, pas l'immeuble.
+  expect(recul).toBeGreaterThan(0.05);
+  expect(recul).toBeLessThan(0.4);
+});
+
 it("porte les textes de la façade avec le mur, et les éteint avec lui", async () => {
   const { m } = await monter();
   await m.aller("facade", null);
@@ -125,7 +142,7 @@ it("porte les textes de la façade avec le mur, et les éteint avec lui", async 
   m.surLieux(({ facade: f, images }) => {
     // Le coin d'une image, vu par les textes, tombe où la scène le peint.
     for (const id of ["series", "films"] as const) {
-      const { image } = f.repos[id];
+      const { image } = f.repos.fenetres[id];
       ecarts.push(Math.abs(image.x * f.echelle + f.x - images[id].x));
       ecarts.push(Math.abs(image.y * f.echelle + f.y - images[id].y));
       ecarts.push(Math.abs(image.l * f.echelle - images[id].l));
@@ -206,11 +223,16 @@ it("sans voyage, la caméra ne passe par aucun point intermédiaire", async () =
 it("survit à la perte du contexte graphique", async () => {
   const { m, toile } = await monter();
   await m.aller("facade", null);
-  await avancer(200);
+  await avancer(1000); // le rideau d'ouverture est levé : plus rien ne bouge
+  // Ceux qui écrivent sur la façade l'apprennent aussitôt : l'image fixe n'a pas la même lumière.
+  const fixes: boolean[] = [];
+  m.surLieux(() => fixes.push(m.fixe));
   toile.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
   await avancer(100);
   expect(toile.style.visibility).toBe("hidden");
   expect((toile.nextElementSibling as HTMLElement).style.background).toContain("facade-bureau");
+  expect(fixes[0]).toBe(false);
+  expect(fixes.at(-1)).toBe(true);
   const entree = m.aller("suite", "films");
   await avancer(1600);
   await expect(entree).resolves.toBe(true);
@@ -218,6 +240,7 @@ it("survit à la perte du contexte graphique", async () => {
   toile.dispatchEvent(new Event("webglcontextrestored"));
   await avancer(600);
   expect(toile.style.visibility).toBe("visible");
+  expect(fixes.at(-1)).toBe(false);
   expect(tableaux.length).toBeGreaterThan(peints);
 });
 

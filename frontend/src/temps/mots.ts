@@ -1,5 +1,6 @@
 /** Le temps et les programmes, dits en français. Une seule source pour toutes les phrases. */
-import { type ChaineId, type Passage } from "../api/types";
+import { categorieDe, numeroDe } from "../api/chaines";
+import { type CategorieId, type ChaineId, type Passage } from "../api/types";
 import { type Situation } from "./grille";
 
 /** Espace insécable : une heure ou un nombre ne se coupe jamais en fin de ligne. */
@@ -43,7 +44,10 @@ export function titreCourt(titre: string, max: number): string {
   return debut.length >= 4 ? debut : titre;
 }
 
-const GENRE: Record<ChaineId, string> = {
+/** « Séries 2 » : le nom, là où celui de la catégorie ne suffit pas à dire laquelle de ses deux chaînes. */
+export const nomNumerote = (nom: string, id: ChaineId): string => `${nom}${I}${numeroDe(id)}`;
+
+const GENRE: Record<CategorieId, string> = {
   series: "Série",
   animes: "Animé",
   "dessins-animes": "Dessin animé",
@@ -69,17 +73,22 @@ export function quoi(p: Passage): string {
 
 /** La même chose en plus court, pour un drap ou un petit écran. */
 export function quoiCourt(p: Passage): string {
-  return rangEpisode(p) ?? (p.annee ? `${GENRE[p.chaine]} de${I}${p.annee}` : GENRE[p.chaine]);
+  const genre = GENRE[categorieDe(p.chaine)];
+  return rangEpisode(p) ?? (p.annee ? `${genre} de${I}${p.annee}` : genre);
 }
 
 /** « Science-fiction, action, comédie » */
 export const genresDits = (genres: readonly string[]): string =>
   genres.map((g, i) => (i === 0 ? g : g.toLowerCase())).join(", ");
 
-/** « encore 48 min ». Sous la minute, « encore moins d’une minute » se lirait « encore moins ». */
-export function reste(p: Passage, t: number): string {
+/**
+ * « encore 48 min ». Sous la minute, « encore moins d’une minute » se lirait « encore moins ». `court` : pour une
+ * toile étroite.
+ */
+export function reste(p: Passage, t: number, court = false): string {
   const ms = p.fin_ms - t;
-  return ms < MIN / 2 ? `${dureeDite(ms)} avant la fin` : `encore ${dureeDite(ms)}`;
+  if (ms >= MIN / 2) return `encore ${dureeDite(ms)}`;
+  return court ? dureeDite(ms) : `${dureeDite(ms)} avant la fin`;
 }
 
 export function ligneEtat(p: Passage, s: Situation, t: number): string {
@@ -103,7 +112,7 @@ export function reprise(
 
 export function voisins(n: number): string | null {
   if (n < 1) return null;
-  return n === 1 ? `1${I}voisin devant la télé` : `${n}${I}voisins devant la télé`;
+  return n === 1 ? `1${I}voisin` : `${n}${I}voisins`;
 }
 
 /** « Il y a trop de monde… » : le temps qui reste avant un nouvel essai. */

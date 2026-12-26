@@ -7,7 +7,9 @@ import { borne, mele } from "./camera";
 
 export const FENETRE = { l: 160, h: 90 };
 /** Hauteur du canapé et des têtes. Le quart de la fenêtre ferait 22,5. */
-export const HAUTEUR = { grande: 21, petite: 17.5 };
+const GRANDE = 21;
+/** Dans une petite fenêtre, l'image est déjà à l'étroit : les gens y sont plus petits. `largeur` en unités de scène. */
+export const hauteurPour = (largeur: number): number => (largeur < 230 ? 17.5 : GRANDE);
 /** La bande peinte : un peu plus haute que les têtes, et elle passe sous l'appui de la fenêtre. */
 export const BANDE = { haut: 25, sous: 2 };
 
@@ -39,6 +41,17 @@ const HABITUES: Record<ChaineId, { centre: number; tetes: [Tete, number, number]
       ["court", 0.9, 2],
     ],
   },
+  "series-2": {
+    centre: 98,
+    tetes: [
+      ["casquette", 0.98, -4],
+      ["chignon", 0.96, 5],
+      ["court", 1, 3],
+      ["foulard", 0.97, -5],
+      ["court", 0.92, 4],
+      ["boucles", 1, -2],
+    ],
+  },
   animes: {
     centre: 97,
     tetes: [
@@ -48,6 +61,17 @@ const HABITUES: Record<ChaineId, { centre: number; tetes: [Tete, number, number]
       ["chignon", 0.95, -4],
       ["foulard", 1, 2],
       ["court", 0.98, -3],
+    ],
+  },
+  "animes-2": {
+    centre: 60,
+    tetes: [
+      ["court", 0.95, 5],
+      ["boucles", 0.97, -4],
+      ["casquette", 1, 3],
+      ["court", 0.9, -6],
+      ["chignon", 0.96, 4],
+      ["foulard", 0.98, -3],
     ],
   },
   "dessins-animes": {
@@ -61,6 +85,17 @@ const HABITUES: Record<ChaineId, { centre: number; tetes: [Tete, number, number]
       ["foulard", 0.97, -4],
     ],
   },
+  "dessins-animes-2": {
+    centre: 99,
+    tetes: [
+      ["casquette", 0.76, 6],
+      ["foulard", 1, -4],
+      ["court", 0.73, -6],
+      ["chignon", 0.97, 4],
+      ["boucles", 0.75, 5],
+      ["court", 1, -3],
+    ],
+  },
   films: {
     centre: 56,
     tetes: [
@@ -72,6 +107,17 @@ const HABITUES: Record<ChaineId, { centre: number; tetes: [Tete, number, number]
       ["court", 0.92, -3],
     ],
   },
+  "films-2": {
+    centre: 102,
+    tetes: [
+      ["boucles", 0.97, -5],
+      ["court", 1, 4],
+      ["foulard", 0.96, 3],
+      ["court", 0.94, -4],
+      ["chignon", 0.98, 5],
+      ["casquette", 0.95, -2],
+    ],
+  },
   spectacles: {
     centre: 60,
     tetes: [
@@ -81,6 +127,17 @@ const HABITUES: Record<ChaineId, { centre: number; tetes: [Tete, number, number]
       ["chignon", 0.95, 5],
       ["casquette", 0.97, -4],
       ["court", 0.94, 3],
+    ],
+  },
+  "spectacles-2": {
+    centre: 101,
+    tetes: [
+      ["chignon", 0.98, 4],
+      ["boucles", 1, -3],
+      ["court", 0.96, 5],
+      ["casquette", 0.94, -4],
+      ["foulard", 0.98, 3],
+      ["court", 0.92, -5],
     ],
   },
 };
@@ -104,7 +161,7 @@ export class Canape {
   private assis: Assis[] = [];
   private combien = 0;
   private largeur = largeurPour(0);
-  hauteur = HAUTEUR.grande;
+  hauteur = GRANDE;
 
   private readonly chaine: ChaineId;
 
@@ -145,7 +202,7 @@ export class Canape {
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.clearRect(0, 0, l, h);
     // origine : le milieu du canapé, au bas de la fenêtre ; les hauteurs montent en négatif
-    const e = this.hauteur / HAUTEUR.grande;
+    const e = this.hauteur / GRANDE;
     const u = l / FENETRE.l;
     c.setTransform(u * e, 0, 0, u * e, this.centre() * u, BANDE.haut * u);
     c.lineWidth = 2.2;
@@ -184,7 +241,7 @@ export class Canape {
   }
 
   private centre(): number {
-    const d = (this.largeur / 2) * (this.hauteur / HAUTEUR.grande);
+    const d = (this.largeur / 2) * (this.hauteur / GRANDE);
     return borne(HABITUES[this.chaine].centre, d + 5, FENETRE.l - d - 5);
   }
 }

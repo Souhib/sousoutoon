@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Api, ErreurApi } from "../api/client";
-import { type Passage, type Seance } from "../api/types";
+import { type CategorieId, type Passage, type Seance } from "../api/types";
 import { chaines, grille, MIN, NEUF_HEURES as T, passage, seance } from "../essais/fabrique";
 import { type Adresse, FACADE, type Historique, profondeur } from "../etat/adresses";
-import { ecrire, etatInitial, lire } from "../etat/magasin";
+import { ecrire, ecrireChaine, etatInitial, lire } from "../etat/magasin";
 import { type Immeuble } from "../immeuble/contrat";
 import { type EvenementsLecteur, type OptionsJouer } from "../lecteur/lecteur";
 import { type Demande, ErreurFlux } from "../lecteur/ouverture";
@@ -136,6 +136,22 @@ afterEach(() => {
 });
 
 describe("entrer et changer de chaîne", () => {
+  it("prépare la chaîne survolée, mais pas une seconde fois quand on vient de l'ouvrir", async () => {
+    const { tele, lecteur } = monter();
+    tele.entrer("films");
+    await laisser();
+    tele.survoler("animes");
+    await passer(200);
+    expect(lecteur.preparees.map((d) => d.chaine)).toEqual(["animes"]);
+    // Appuyer donne le focus au bouton, qui dit encore « survolé » ; le clic vient aussitôt.
+    tele.survoler("animes");
+    await passer(80);
+    tele.zapper("animes");
+    await passer(400);
+    expect(lecteur.demandes.at(-1)).toMatchObject({ chaine: "animes" });
+    expect(lecteur.preparees).toHaveLength(1);
+  });
+
   it("rejoint le direct de la chaîne", async () => {
     const { tele, lecteur } = monter();
     tele.entrer("films");
@@ -153,7 +169,7 @@ describe("entrer et changer de chaîne", () => {
     tele.voisine(1);
     await laisser();
     expect(lecteur.options.map((o) => o.delai_ms)).toEqual([0, 260, 260]);
-    expect(lire().chaine).toBe("dessins-animes");
+    expect(lire().chaine).toBe("animes");
   });
 
   it("ne congédie l'ancienne vidéo ni avant l'arrivée ni avant la nouvelle image", async () => {
@@ -211,13 +227,47 @@ describe("entrer et changer de chaîne", () => {
     expect(lire().commandes).toBe(false);
   });
 
-  it("fait le tour des chaînes dans les deux sens", () => {
+  it("fait le tour des dix chaînes dans les deux sens, chaque jumelle après l'autre", () => {
     const { tele } = monter();
     tele.entrer("series");
+    const tour = Array.from({ length: 10 }, () => {
+      tele.voisine(1);
+      return lire().chaine;
+    });
+    expect(tour).toEqual([
+      "series-2",
+      "animes",
+      "animes-2",
+      "dessins-animes",
+      "dessins-animes-2",
+      "films",
+      "films-2",
+      "spectacles",
+      "spectacles-2",
+      "series",
+    ]);
     tele.voisine(-1);
-    expect(lire().chaine).toBe("spectacles");
-    tele.voisine(1);
-    expect(lire().chaine).toBe("series");
+    expect(lire().chaine).toBe("spectacles-2");
+  });
+
+  it("une touche est une catégorie : la même encore, et l'on passe chez la jumelle", () => {
+    const { tele } = monter();
+    const composer = (c: CategorieId) => {
+      tele.composer(c);
+      return lire().chaine;
+    };
+    // Depuis la façade, on entre toujours par la première, même si l'on y était déjà.
+    ecrire({ chaine: "series" });
+    expect(composer("series")).toBe("series");
+    expect(lire().vue).toBe("regarder");
+    expect(composer("series")).toBe("series-2");
+    expect(composer("series")).toBe("series");
+    expect(composer("films")).toBe("films");
+    expect(composer("films")).toBe("films-2");
+    expect(composer("series")).toBe("series");
+    tele.voirSuite();
+    expect(composer("series")).toBe("series-2");
+    expect(lire().vue).toBe("suite");
   });
 
   it("garde la chaîne changée depuis la suite quand on recule", () => {
@@ -652,6 +702,22 @@ describe("la fin d'un programme en direct", () => {
     await laisser();
     expect(etat()).toBe("lecture");
     expect(lire().lecture?.passage?.seq).toBe(101);
+  });
+
+  it("rejoint une fenêtre éteinte dès qu'il y passe quelque chose", async () => {
+    const { tele, lecteur } = monter();
+    const { passages } = lire().chaines!["films-2"];
+    ecrireChaine("films-2", { passages: [] });
+    lecteur.echecs = Array.from({ length: 4 }, () => new ErreurApi("inconnu", 404));
+    tele.entrer("films-2");
+    await passer(30_000, false);
+    tele.battre();
+    expect(lire().lecture).toMatchObject({ passage: null, etat: { quoi: "panne" } });
+    expect(lecteur.demandes).toHaveLength(4);
+    ecrireChaine("films-2", { passages });
+    tele.battre();
+    await laisser();
+    expect(etat()).toBe("lecture");
   });
 
   it("suit une grille refaite par le serveur", async () => {

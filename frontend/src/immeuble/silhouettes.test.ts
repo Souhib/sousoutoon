@@ -1,9 +1,16 @@
 import { expect, it } from "vitest";
-import { Canape, enjamber, FENETRE, HAUTEUR } from "./silhouettes";
+import { CHAINES } from "../api/chaines";
+import { MONDES } from "./mondes";
+import { Canape, enjamber, FENETRE, hauteurPour } from "./silhouettes";
 
-it("tient dans le quart bas de la fenêtre, et plus bas encore sur téléphone", () => {
-  expect(HAUTEUR.grande).toBeLessThanOrEqual(FENETRE.h / 4);
-  expect(HAUTEUR.petite).toBeLessThan(HAUTEUR.grande);
+it("tient dans le quart bas de la fenêtre, et plus bas encore dans une petite", () => {
+  const { bureau, telephone } = MONDES;
+  const hauteurs = (f: typeof bureau.facade) =>
+    CHAINES.map((id) => hauteurPour(f.fenetres[id].image.l));
+  for (const h of [...hauteurs(bureau.facade), ...hauteurs(telephone.facade)])
+    expect(h).toBeLessThanOrEqual(FENETRE.h / 4);
+  const { films, animes } = bureau.facade.fenetres;
+  expect(hauteurPour(films.image.l)).toBeGreaterThan(hauteurPour(animes.image.l));
 });
 
 it("finit toujours par se tenir tranquille, même avec trop de monde", () => {

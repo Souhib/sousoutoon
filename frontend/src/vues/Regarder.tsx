@@ -6,7 +6,8 @@ import {
   useMemo,
   useRef,
 } from "react";
-import { CHAINES, type ChaineId } from "../api/types";
+import { categorieDe, numeroDe, paireDe } from "../api/chaines";
+import { CATEGORIES, type CategorieId, type ChaineId } from "../api/types";
 import { Corde } from "../corde/Corde";
 import { Icone, type NomIcone } from "../decor/icones";
 import {
@@ -23,7 +24,7 @@ import { Linge } from "../linge/Linge";
 import { Tissu } from "../linge/Tissu";
 import { forme as formeDrap, PROPORTIONS } from "../linge/etendre";
 import { aVenir, corde } from "../temps/grille";
-import { depuis, heure, ligneEtat, quoi, quoiCourt, titreCourt } from "../temps/mots";
+import { depuis, heure, ligneEtat, nomNumerote, quoi, quoiCourt, titreCourt } from "../temps/mots";
 import { basculerPleinEcran, saitPleinEcran } from "../tele/confort";
 import { tele } from "../tele/poste";
 import { sourisBouge } from "../tele/souris";
@@ -32,15 +33,17 @@ import "./regarder.css";
 
 /* ---------------------------------------------------------------- les stores, en haut */
 
-function Store({ id }: { id: ChaineId }) {
+/** Une chaîne sous le store de sa catégorie : ce qui y passe, et où ça en est. */
+function Antenne({ id }: { id: ChaineId }) {
   const t = useHeure(5000);
-  const nom = useMagasin((e) => e.chaines?.[id].nom ?? "");
+  const nom = useMagasin((e) => nomNumerote(e.chaines?.[id].nom ?? "", id));
   const ici = useMagasin((e) => e.chaine === id);
   const p = useCourant(id, t);
+  const avancee = p ? (t - p.debut_ms) / (p.fin_ms - p.debut_ms) : 0;
   return (
     <button
       type="button"
-      className="store"
+      className="antenne"
       data-chaine={id}
       aria-current={ici}
       aria-label={p ? `${nom} : ${p.titre}, jusqu’à ${heure(p.fin_ms)}` : nom}
@@ -60,22 +63,51 @@ function Store({ id }: { id: ChaineId }) {
         tele.survoler(null);
       }}
     >
-      <span className="nom titre-peint">{nom}</span>
+      <span className="numero titre-peint">{numeroDe(id)}</span>
+      {!p && <span className="dit">{nom}</span>}
       {p && (
         <>
-          <span className="titre">{titreCourt(p.titre, Math.min(36, innerWidth / 37))}</span>
-          <span className="jusque">fin {heure(p.fin_ms)}</span>
+          <span className="dit">
+            <span className="titre">{titreCourt(p.titre, 32)}</span>
+            <span className="jusque">fin {heure(p.fin_ms)}</span>
+          </span>
+          <span className="fil">
+            <i style={{ transform: `scaleX(${avancee})` }} />
+            <b style={{ left: `${avancee * 100}%` }} />
+          </span>
         </>
       )}
     </button>
   );
 }
 
+/** Un store par catégorie, ses deux chaînes dessous. Le nôtre descend plus bas et dit laquelle on regarde. */
+function Store({ categorie }: { categorie: CategorieId }) {
+  const nom = useMagasin((e) => e.chaines?.[categorie].nom ?? "");
+  const ici = useMagasin((e) => (categorieDe(e.chaine) === categorie ? e.chaine : null));
+  return (
+    <section className={`store${ici ? " ici" : ""}`} data-categorie={categorie} aria-label={nom}>
+      <h2 className="nom">
+        {nom}
+        {ici && (
+          <span>
+            {"\u00a0"}
+            {numeroDe(ici)}
+          </span>
+        )}
+      </h2>
+      {paireDe(categorie).map((id) => (
+        <Antenne key={id} id={id} />
+      ))}
+    </section>
+  );
+}
+
 function Stores() {
   return (
     <nav className="stores" aria-label="Chaînes">
-      {CHAINES.map((id) => (
-        <Store key={id} id={id} />
+      {CATEGORIES.map((c) => (
+        <Store key={c} categorie={c} />
       ))}
     </nav>
   );
@@ -307,7 +339,7 @@ function Prochain({ instant }: { instant: Instant }) {
 }
 
 function Tete({ instant, arrete }: { instant: Instant | null; arrete: boolean }) {
-  const nom = useMagasin((e) => e.chaines?.[e.chaine].nom ?? "");
+  const nom = useMagasin((e) => nomNumerote(e.chaines?.[e.chaine].nom ?? "", e.chaine));
   if (!instant) return <h1>{nom}</h1>;
   const { passage: p } = instant;
   return (

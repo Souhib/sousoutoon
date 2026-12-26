@@ -58,7 +58,7 @@ const debout = (m: Pres, e: Ecran): Disposition => {
   const appui = (m.volet.y - m.image.y - m.image.h) * k;
   // Les stores du lecteur, puis le film d'un bord à l'autre, le volet des commandes, et le linge.
   const [haut = 0, volet = 0, brin = 0] = partager(e.h - m.image.h * k - appui, [
-    { min: 70, ideal: 86, max: 104 },
+    { min: 70, ideal: 94, max: 112 },
     { min: 232, ideal: 256, max: 330 },
     { min: 26, ideal: 48, max: 56 },
     { min: 92, ideal: 206, max: 300 },

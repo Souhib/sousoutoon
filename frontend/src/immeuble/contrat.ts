@@ -2,7 +2,7 @@
  * Ce que le reste du site sait de la façade. Le moteur (WebGL, caméra, lumière) vit derrière ; le
  * lecteur, la corde et les textes vivent devant. Aucun des deux ne lit l'état interne de l'autre.
  */
-import { type ChaineId, type Couleur } from "../api/types";
+import { type CategorieId, type ChaineId, type Couleur } from "../api/types";
 
 export type Vue = "facade" | "suite" | "regarder";
 
@@ -18,17 +18,26 @@ export interface Cadre {
 export interface LieuChaine {
   /** Où tombe l'image de la télé. */
   image: Cadre;
-  /** Le lambrequin du store, où s'écrit le nom de la chaîne. */
-  store: Cadre;
   /** La toile du balcon, où s'écrivent titre et horaire. */
   panneau: Cadre;
+}
+
+/** La façade au repos, en haut de sa course. */
+export interface Repos {
+  /** Pixels d'écran par unité de scène. */
+  echelle: number;
+  /** Le bord du toit : au-dessus, le ciel. */
+  toit: number;
+  /** Le lambrequin de chaque store, où s'écrit le nom de la catégorie, au-dessus de ses deux fenêtres. */
+  stores: Record<CategorieId, Cadre>;
+  fenetres: Record<ChaineId, LieuChaine>;
 }
 
 /** Position de tout ce qui se pose sur la scène ou derrière elle, à chaque image pendant un voyage. */
 export interface Lieux {
   facade: {
-    /** Les fenêtres au repos, en haut de la course. Le même objet tant que l'écran garde sa taille. */
-    repos: Record<ChaineId, LieuChaine>;
+    /** Le même objet tant que l'écran garde sa taille. */
+    repos: Repos;
     /** Ce que la caméra en fait : un point `p` du repos se voit en `p × echelle + (x, y)`. */
     x: number;
     y: number;
@@ -64,6 +73,11 @@ export interface Immeuble {
   readonly pret: Promise<void>;
   /** `true` pour la composition verticale (téléphone debout). */
   readonly debout: boolean;
+  /**
+   * `true` quand on ne voit qu'une image de l'immeuble, de jour ou de nuit, dont la lumière ne suit pas l'heure :
+   * sans WebGL, ou le temps que son contexte revienne.
+   */
+  readonly fixe: boolean;
   /**
    * Va vers une vue. Un nouvel appel pendant un voyage repart de la position actuelle. La promesse
    * se règle à l'arrivée ; elle rend `false` si un autre voyage l'a remplacée.

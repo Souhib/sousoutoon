@@ -4,6 +4,7 @@ import { usePresence } from "./etat/crochets";
 import { useForme } from "./etat/forme";
 import { useMagasin } from "./etat/magasin";
 import { brancherClavier } from "./tele/clavier";
+import { nomNumerote } from "./temps/mots";
 import { allumer } from "./tele/poste";
 import { Ecran } from "./vues/Ecran";
 import { Facade } from "./vues/Facade";
@@ -18,7 +19,7 @@ function useTitre(): void {
   const titre = useMagasin(({ vue, chaine, chaines, lecture }) => {
     if (vue === "facade" || !chaines) return "sousoutoon+";
     const p = lecture?.passage?.titre;
-    return `${p ? `${p}, ` : ""}${chaines[chaine].nom} · sousoutoon+`;
+    return `${p ? `${p}, ` : ""}${nomNumerote(chaines[chaine].nom, chaine)} · sousoutoon+`;
   });
   useEffect(() => {
     document.title = titre;

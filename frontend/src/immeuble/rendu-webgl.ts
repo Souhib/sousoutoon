@@ -1,10 +1,11 @@
 /** Le peintre WebGL : le mur éclairé par ses lampes, le ciel, les télés, les gens. */
-import { CHAINES, type ChaineId } from "../api/types";
+import { CHAINES, parChaine } from "../api/chaines";
+import { type ChaineId } from "../api/types";
 import { type Camera, projeter } from "./camera";
 import { type Cadre } from "./contrat";
 import { type Pli } from "./disposition";
 import { type Lumiere } from "./lumiere";
-import { adresse, type Facade, type Monde, parChaine, type Pres } from "./mondes";
+import { adresse, type Facade, type Monde, type Pres } from "./mondes";
 import { APLAT, CALQUE, CIEL, MUR, RANGER, VIGNETTE } from "./nuanceurs";
 import { type Peintre, serrer, type Tableau, type Vignette } from "./rendu";
 import { BANDE, enjamber, FENETRE } from "./silhouettes";
@@ -204,6 +205,7 @@ export class PeintreWebGL implements Peintre {
   private tele(t: Tableau, f: NonNullable<Tableau["facade"]>, id: ChaineId): void {
     const { g } = this;
     const { fondu, ouverture, ombre, approche } = f.fenetres[id];
+    this.oublierAvant(id, fondu);
     const { avant, apres, gens } = this.fenetres[id];
     const image = projeter(f.monde.fenetres[id].image, f.camera);
     if (image.x > t.ecran.l || image.x + image.l < 0 || image.y > t.ecran.h) return;
@@ -248,6 +250,14 @@ export class PeintreWebGL implements Peintre {
     }
   }
 
+  /** Le fondu fini, l'image d'avant ne sert plus : à dix fenêtres, la garder doublerait leur mémoire. */
+  private oublierAvant(id: ChaineId, fondu: number): void {
+    const f = this.fenetres[id];
+    if (fondu < 1 || !f.avant) return;
+    this.g.deleteTexture(f.avant.texture);
+    f.avant = null;
+  }
+
   private mur(
     t: Tableau,
     monde: Facade | Pres,
@@ -263,7 +273,7 @@ export class PeintreWebGL implements Peintre {
     const u = this.debuter(t, "mur");
     this.viser(u, camera);
     this.lier(u, "fond", 0, decor.fond);
-    for (const [i, nom] of (["A", "B", "C"] as const).entries()) {
+    for (const [i, nom] of (["A", "B", "C", "D"] as const).entries()) {
       this.lier(u, `carte${nom}`, i + 1, decor.lumieres[i] ?? this.noir);
       const matrice = new Float32Array(12);
       for (const [j, canal] of (monde.lumieres[i]?.canaux ?? []).entries()) {

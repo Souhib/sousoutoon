@@ -1,7 +1,9 @@
 /** Le contrat de `docs/api.md`, mot pour mot. Toute modification se fait des deux côtés. */
 
-export const CHAINES = ["series", "animes", "dessins-animes", "films", "spectacles"] as const;
-export type ChaineId = (typeof CHAINES)[number];
+/** Une catégorie est une bibliothèque ; une chaîne, une antenne. Chaque catégorie en a deux : la première porte son nom. */
+export const CATEGORIES = ["series", "animes", "dessins-animes", "films", "spectacles"] as const;
+export type CategorieId = (typeof CATEGORIES)[number];
+export type ChaineId = CategorieId | `${CategorieId}-2`;
 
 export interface Passage {
   seq: number;
@@ -30,6 +32,10 @@ export interface Fixe {
 
 export interface Chaine {
   id: ChaineId;
+  categorie: CategorieId;
+  /** Son rang dans la catégorie. */
+  numero: 1 | 2;
+  /** Celui de la catégorie, « Séries » pour les deux : `nomNumerote` les distingue. */
   nom: string;
   /** Le premier passe en ce moment, les suivants attendent. */
   passages: Passage[];

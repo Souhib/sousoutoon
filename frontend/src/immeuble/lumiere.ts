@@ -1,5 +1,6 @@
 /** La couleur de chaque lampe de la scène. Les cartes disent où tombe la lumière, ceci dit laquelle. */
-import { CHAINES, type ChaineId, type Couleur } from "../api/types";
+import { CHAINES } from "../api/chaines";
+import { type ChaineId, type Couleur } from "../api/types";
 import { type Ciel, rvb } from "./ciel";
 
 /** Une lumière, en valeurs linéaires. */

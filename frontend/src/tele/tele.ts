@@ -3,8 +3,9 @@
  * grille du serveur), le lecteur (les flux) et l'immeuble (la caméra).
  */
 import { type Api, ErreurApi } from "../api/client";
+import { categorieDe, CHAINES, jumelleDe } from "../api/chaines";
 import {
-  CHAINES,
+  type CategorieId,
   type ChaineId,
   type Passage,
   type Qualite,
@@ -184,6 +185,13 @@ export class Tele {
     this.#aller({ vue, chaine });
   }
 
+  /** Une touche de la télécommande : la catégorie. La même encore une fois : l'autre fenêtre sous le même store. */
+  composer(categorie: CategorieId): void {
+    const { vue, chaine } = lire();
+    const la = vue !== "facade" && categorieDe(chaine) === categorie;
+    this.zapper(la ? jumelleDe(chaine) : categorie);
+  }
+
   voisine(sens: 1 | -1): void {
     const i = CHAINES.indexOf(lire().chaine);
     const chaine = CHAINES[(i + sens + CHAINES.length) % CHAINES.length];
@@ -242,6 +250,8 @@ export class Tele {
       panneau: null,
     });
     clearTimeout(this.#repos);
+    // Le clic donne le focus au bouton, qui se croit visé : la chaîne s'ouvre, il n'y a plus rien à préparer.
+    clearTimeout(this.#survol);
     if (quitte) this.#quitter();
     else if (change) this.#ouvrirChaine(a.chaine);
     if (autreVue) this.taireCommandes();
@@ -576,7 +586,7 @@ export class Tele {
     }
     // Un programme en panne ne bloque pas la chaîne : au suivant, on repart.
     if (l.etat.quoi === "panne") {
-      if (l.direct && courant && p && cleProgramme(courant) !== cleProgramme(p))
+      if (l.direct && courant && (!p || cleProgramme(courant) !== cleProgramme(p)))
         this.#rejoindre(l.chaine);
       return;
     }

@@ -4,10 +4,13 @@
 # ///
 """Des rendus bruts de la façade aux images servies par le site.
 
-    uv run frontend/outils/cartes.py atelier/immeuble/cartes
+    uv run frontend/outils/cartes.py atelier/immeuble/cartes          # tout
+    uv run frontend/outils/cartes.py atelier/immeuble/cartes facade   # la façade seule, ou `pres`
 
 Entrée : les fichiers écrits par `atelier/immeuble/scene.py` et `pres.py` (voir leur en-tête). Sortie :
 `frontend/public/immeuble/*.webp` et `frontend/src/immeuble/mondes.json`, qui dit au moteur où est quoi.
+Une vue qu'on ne refait pas garde ses images et ses lignes de `mondes.json` : ses rendus bruts n'ont pas
+besoin d'être là.
 
 Une carte de lumière est grise : la couleur vient de la lampe, à l'exécution. Le moteur range donc plusieurs
 cartes dans les canaux d'une même texture. On ne les range pas ici, dans un seul WebP en couleurs : sa
@@ -28,10 +31,12 @@ RACINE = Path(__file__).resolve().parents[1]
 IMAGES = RACINE / "public" / "immeuble"
 MONDES = RACINE / "src" / "immeuble" / "mondes.json"
 
-CHAINES = ["series", "animes", "dessins-animes", "films", "spectacles"]
+CATEGORIES = ["series", "animes", "dessins-animes", "films", "spectacles"]
+# Deux chaînes par catégorie, donc deux télés sous chaque store.
+CHAINES = [c + suite for c in CATEGORIES for suite in ("", "-2")]
 # Une ligne par texture : les cartes de ses canaux, et par combien on divise la définition. La lumière des
 # télés et des lampes est douce ; celles du ciel et du soleil portent le grain du crépi.
-FACADE = [(["ciel", "soleil"], 1), (["series", "animes", "dessins-animes", "films"], 2), (["spectacles", "lampes"], 2)]
+FACADE = [(["ciel", "soleil"], 1), (CHAINES[:4], 2), (CHAINES[4:8], 2), ([*CHAINES[8:], "lampes"], 2)]
 PRES = [(["tv", "ciel", "lampes"], 1)]
 QUALITE = {"fond": 78, "alpha": 82, "ciel": 62, "soleil": 60, "lampes": 70} | dict.fromkeys(CHAINES, 74)
 # Vue de près, chaque carte porte tout le grain du mur : c'est là que les octets se perdent.
@@ -127,7 +132,8 @@ class Brut:
 def facade(brut, sortie):
     ui = brut.geo["ui"]
     m = brut.monde(sortie, FACADE, QUALITE)
-    m["fenetres"] = {c: {k: cadre(ui[c][k]) for k in ("image", "store", "panneau")} for c in CHAINES}
+    m["stores"] = {c: cadre(ui["stores"][c]) for c in CATEGORIES}
+    m["fenetres"] = {c: {k: cadre(ui["fenetres"][c][k]) for k in ("image", "panneau")} for c in CHAINES}
     haut, milieu, toit = (78, 102, 128) if brut.geo["SW"] > brut.geo["SH"] else (34, 70, 108)
     m["horizon"] = {"haut": haut, "milieu": milieu, "toit": toit}
     m["fixes"] = {
@@ -146,21 +152,26 @@ def pres(brut, sortie):
     return m
 
 
+VUES = {"facade": (facade, ""), "pres": (pres, "pres-")}
+
+
 def main():
     dossier = Path(sys.argv[1])
+    vues = sys.argv[2:] or list(VUES)
     IMAGES.mkdir(parents=True, exist_ok=True)
-    for vieux in IMAGES.glob("*.webp"):
-        vieux.unlink()
-    mondes = {
-        composition: {
-            "facade": facade(Brut(dossier, nom), f"facade-{composition}"),
-            "pres": pres(Brut(dossier, f"pres-{nom}"), f"pres-{composition}"),
-        }
-        for composition, nom in (("bureau", "bureau"), ("telephone", "mobile"))
-    }
-    MONDES.write_text(json.dumps(mondes, indent=2, ensure_ascii=False))
+    mondes = json.loads(MONDES.read_text()) if len(vues) < len(VUES) else {"bureau": {}, "telephone": {}}
+    for vue in vues:
+        fabriquer, prefixe = VUES[vue]
+        for composition, nom in (("bureau", "bureau"), ("telephone", "mobile")):
+            mondes[composition][vue] = fabriquer(Brut(dossier, prefixe + nom), f"{vue}-{composition}")
+    texte = json.dumps(mondes, indent=2, ensure_ascii=False)
+    MONDES.write_text(texte)
+    # À la fin seulement : s'il manque un rendu brut, on n'a rien perdu.
+    for image in IMAGES.glob("*.webp"):
+        if image.name not in texte:
+            image.unlink()
     subprocess.run(["npx", "prettier", "--write", MONDES], cwd=RACINE, check=True)  # comme le reste du dépôt
-    for prefixe in ("facade-bureau", "facade-telephone", "pres-bureau", "pres-telephone"):
+    for prefixe in (f"{vue}-{composition}" for vue in VUES for composition in mondes):
         tailles = {f.name: f.stat().st_size for f in sorted(IMAGES.glob(f"{prefixe}-*.webp"))}
         fixes = sum(t for n, t in tailles.items() if n.endswith(("-jour.webp", "-nuit.webp")))
         print(prefixe, sum(tailles.values()) - fixes, "octets, plus", fixes, "pour le repli")

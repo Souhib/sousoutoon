@@ -1,6 +1,6 @@
 import { create } from "zustand";
+import { categorieDe, CHAINES, jumelleDe, numeroDe, parChaine } from "../api/chaines";
 import {
-  CHAINES,
   type Chaine,
   type ChaineId,
   type Moi,
@@ -109,18 +109,36 @@ export function ecrireLecture(l: Partial<Lecture>): void {
   ecrire((e) => (e.lecture ? { lecture: { ...e.lecture, ...l } } : e));
 }
 
+/** Une chaîne inconnue de cette page vient d'un serveur plus récent qu'elle : on n'en fait rien. */
 export function ecrireChaine(id: ChaineId, c: Partial<Chaine>): void {
-  ecrire((e) => (e.chaines ? { chaines: { ...e.chaines, [id]: { ...e.chaines[id], ...c } } } : e));
+  ecrire((e) =>
+    e.chaines?.[id] ? { chaines: { ...e.chaines, [id]: { ...e.chaines[id], ...c } } } : e,
+  );
 }
 
-/** Une grille incomplète ne remplace pas une bonne : mieux vaut l'ancienne que cinq trous. */
-export function rangerChaines(liste: readonly Chaine[]): Record<ChaineId, Chaine> | null {
+/** Une fenêtre éteinte : on en connaît le nom, pas ce qui y passe. */
+const eteinte = (id: ChaineId, nom: string): Chaine => ({
+  id,
+  categorie: categorieDe(id),
+  numero: numeroDe(id),
+  nom,
+  passages: [],
+  spectateurs: 0,
+  fixe: null,
+});
+
+/**
+ * Range les chaînes par identifiant. Celle qui manque garde ce qu'on savait d'elle, sinon sa fenêtre est éteinte : un
+ * serveur qui n'en connaît que cinq, le temps d'une mise à jour, ne laisse pas toute la façade muette. Celles
+ * que cette page ne connaît pas sont ignorées. `null` : il n'y a rien là-dedans.
+ */
+export function rangerChaines(
+  liste: readonly Chaine[],
+  avant: Record<ChaineId, Chaine> | null,
+): Record<ChaineId, Chaine> | null {
   const par = new Map(liste.map((c) => [c.id, c]));
-  const r = {} as Record<ChaineId, Chaine>;
-  for (const id of CHAINES) {
-    const c = par.get(id);
-    if (!c) return null;
-    r[id] = c;
-  }
-  return r;
+  if (!CHAINES.some((id) => par.has(id))) return null;
+  return parChaine(
+    (id) => par.get(id) ?? avant?.[id] ?? eteinte(id, par.get(jumelleDe(id))?.nom ?? ""),
+  );
 }

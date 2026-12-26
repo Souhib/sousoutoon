@@ -27,7 +27,7 @@
   pointer-events: auto;
 }
 
-/* --- les stores : un lambrequin par chaîne --- */
+/* --- les stores : un lambrequin par catégorie, ses deux chaînes dessous --- */
 .stores {
   position: absolute;
   left: 0;
@@ -44,33 +44,30 @@
 }
 .store {
   position: relative;
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
-  height: 5.9em;
-  padding: 0.5em 0.7em 1.25em;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  text-align: center;
-  line-height: 1.16;
+  padding: 0.5em 0.85em 1.45em;
   background: var(--c);
   -webkit-mask: url("../decor/lambrequin.webp") 0 0 / 100% 100%;
   mask: url("../decor/lambrequin.webp") 0 0 / 100% 100%;
-  transition: height 0.3s var(--sortie);
+  transition: padding-bottom 0.3s var(--sortie);
 }
-.store[data-chaine="series"] {
+.store.ici {
+  padding-bottom: 2.4em;
+}
+.store[data-categorie="series"] {
   --c: var(--series);
 }
-.store[data-chaine="animes"] {
+.store[data-categorie="animes"] {
   --c: var(--animes);
 }
-.store[data-chaine="dessins-animes"] {
+.store[data-categorie="dessins-animes"] {
   --c: var(--dessins-animes);
 }
-.store[data-chaine="films"] {
+.store[data-categorie="films"] {
   --c: var(--films);
 }
-.store[data-chaine="spectacles"] {
+.store[data-categorie="spectacles"] {
   --c: var(--spectacles);
 }
 .store::before,
@@ -88,44 +85,108 @@
   opacity: 0.44;
   transition: opacity 0.2s;
 }
+.store.ici::after {
+  opacity: 0.12;
+}
 .store > * {
   position: relative;
   z-index: 1;
-  white-space: nowrap;
 }
 .store .nom {
   font-size: max(16px, 1.45em);
+  text-align: center;
+  white-space: nowrap;
 }
-.store .titre {
+.antenne {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0.3em 0.45em 0.42em;
+  font-size: max(16px, 1em);
+  line-height: 1.2;
+  white-space: nowrap;
+  color: var(--chaux);
+  border-radius: 3px;
+}
+.antenne .numero {
+  display: none;
+}
+/* L'heure de fin reste entière : c'est le titre qui se coupe. */
+.antenne .dit {
+  container-type: inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.7em;
+  height: 1.2em;
+  overflow: hidden;
+}
+.antenne .titre {
+  flex: 1 1 5.5em;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.store .titre,
-.store .jusque {
-  font-size: max(16px, 1em);
+.antenne .jusque {
+  color: var(--chaux-2);
 }
-.store .jusque {
-  color: var(--chaux);
-}
-.store[aria-current="true"] {
-  height: 7em;
-}
-.store[aria-current="true"]::after {
-  opacity: 0.12;
-}
-@media (hover: hover) {
-  .store:hover::after {
-    opacity: 0.12;
+/* Trop étroite pour les deux, il n'en resterait que quelques lettres. Un titre court garde alors l'heure à son côté ;
+   un long la pousse dessous, où elle ne se voit pas. */
+@container (width < 10.2em) {
+  .antenne .titre {
+    flex-basis: auto;
   }
 }
-.store:focus {
+/* La toile du store regardé est plus claire. */
+.ici .jusque {
+  color: var(--chaux);
+}
+.antenne .fil {
+  display: block;
+  position: relative;
+  height: 2px;
+  margin-top: 0.2em;
+  background: #f6ead340;
+}
+.antenne .fil i {
+  position: absolute;
+  inset: 0;
+  background: #e8d8b6;
+  transform-origin: 0 0;
+}
+.antenne .fil b {
+  position: absolute;
+  top: -3px;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  border-radius: 50%;
+  background: var(--ampoule);
+}
+/* La pince, c'est vous : ici comme sur la corde. */
+.antenne[aria-current="true"]::before {
+  content: "";
+  position: absolute;
+  left: -0.3em;
+  top: 0.12em;
+  width: 0.56em;
+  height: 2.05em;
+  background: url("../decor/pince.webp") center / contain no-repeat;
+  filter: drop-shadow(0 1px 1px #0008);
+}
+.antenne[aria-current="true"] .titre {
+  font-weight: 700;
+}
+@media (hover: hover) {
+  .antenne:hover {
+    background: #f6ead326;
+  }
+}
+.antenne:focus {
   outline: none;
 }
-.store:focus-visible::after {
-  opacity: 1;
+.antenne:focus-visible {
   background: var(--chaux);
 }
-.store:focus-visible > * {
+.antenne:focus-visible .dit > * {
   color: var(--encre);
 }
 
@@ -441,28 +502,55 @@
 }
 .debout .store {
   height: calc(var(--film-y) - env(safe-area-inset-top) + 2px);
+  transition-property: height;
 }
-.debout .store[aria-current="true"] {
+.debout .store.ici {
   height: calc(var(--film-y) - env(safe-area-inset-top) + 12px);
 }
 @media (max-width: 600px) {
   .debout .deux-lignes .depuis {
     display: none;
   }
+  /* Une colonne est trop étroite pour un titre : il reste le nom, et ses deux fenêtres. La nôtre est allumée. */
   .debout .store {
-    padding: 4px 1px 14px;
+    display: grid;
+    grid-template: minmax(0, 1fr) auto / 1fr 1fr;
+    padding: 4px 1px 0;
   }
-  .debout .store[data-chaine="dessins-animes"] {
-    flex-grow: 1.05;
-  }
-  .debout .store[data-chaine="spectacles"] {
-    flex-grow: 1.4;
+  .debout .store[data-categorie="spectacles"] {
+    flex-grow: 1.12;
   }
   .debout .store .nom {
+    grid-column: 1 / -1;
+    align-self: center;
+    font-size: 16px;
     line-height: 0.96;
     white-space: normal;
   }
-  .debout .store .titre {
+  .debout .store .nom span {
+    display: none;
+  }
+  .debout .antenne {
+    height: 46px;
+    padding: 0;
+  }
+  .debout .antenne .numero {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 24px;
+    padding-top: 0.14em;
+    margin: 0 auto 22px;
+    border: 2px solid var(--chaux-2);
+    border-radius: 3px 3px 0 0;
+  }
+  .debout .antenne[aria-current="true"] .numero {
+    background: var(--chaux);
+    border-color: var(--chaux);
+    color: var(--encre);
+  }
+  .debout .antenne::before,
+  .debout .antenne :not(.numero) {
     display: none;
   }
   /* Il n'y a pas la hauteur d'une ligne de plus : l'épisode ou l'année passe au bout de la ligne d'état. S'il n'y
@@ -495,12 +583,23 @@
   .debout .tete .etat {
     grid-area: 1 / 2;
   }
+  /* Deux lignes sous le nom, dans une bande basse : le lambrequin mord un peu plus sur le film. */
+  .debout .store {
+    height: calc(var(--film-y) - env(safe-area-inset-top) + 7px);
+    padding-top: 0.25em;
+  }
+  .debout .store.ici {
+    height: calc(var(--film-y) - env(safe-area-inset-top) + 16px);
+  }
+  .debout .antenne {
+    padding-block: 0.14em 0.26em;
+  }
 }
 
-/* Le bloc écrit d'un geste reste sous les stores. */
+/* Ce qui s'écrit en haut de l'image reste sous les stores, le plus bas compris. */
 .avec-commandes {
-  --stores: calc(var(--corps) * 7.4);
-  --annonces: calc(var(--corps) * 8.2);
+  --stores: max(134px, var(--corps) * 8.8);
+  --annonces: calc(var(--stores) + var(--corps) * 0.8);
 }
 @media (max-aspect-ratio: 4/5) {
   .avec-commandes,

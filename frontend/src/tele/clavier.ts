@@ -2,7 +2,7 @@
  * Clavier et télécommande. Les flèches vont d'un élément à l'autre comme sur une télé ; Entrée et Retour
  * suffisent au reste. La corde gère elle-même ses flèches.
  */
-import { CHAINES } from "../api/types";
+import { CATEGORIES } from "../api/types";
 import { lire, useMagasin } from "../etat/magasin";
 import { plusProche, type Sens } from "../etat/voisinage";
 import { basculerPleinEcran } from "./confort";
@@ -94,6 +94,12 @@ function surTouche(e: KeyboardEvent): void {
     e.preventDefault();
     f();
   };
+  /** Tenue, une touche se répète : ce qui avance pas à pas la suit, ce qui bascule ou recule n'a lieu qu'une fois. */
+  const uneFois = (f: () => void) => {
+    faire(() => {
+      if (!e.repeat) f();
+    });
+  };
   const regarde = vue === "regarder";
   // Tant que rien n'a le focus, haut et bas changent de chaîne, commandes visibles ou non.
   const cache = regarde && !atteignables().includes(document.activeElement as HTMLElement);
@@ -104,16 +110,16 @@ function surTouche(e: KeyboardEvent): void {
   };
   const sens = SENS[e.key];
   // Sur un clavier français, la rangée du haut donne « & é " ' ( » : là, c'est la touche qui compte.
-  const chiffre = CHAINES[Number(/^Digit(\d)$/.exec(e.code)?.[1] ?? e.key) - 1];
+  const categorie = CATEGORIES[Number(/^Digit(\d)$/.exec(e.code)?.[1] ?? e.key) - 1];
 
   if (RETOURS.includes(e.key))
-    faire(() => {
+    uneFois(() => {
       if (e.key === "Escape" && document.fullscreenElement) return;
       tele.reculer();
     });
-  else if (chiffre)
-    faire(() => {
-      tele.zapper(chiffre);
+  else if (categorie)
+    uneFois(() => {
+      tele.composer(categorie);
     });
   else if (sens)
     faire(() => {
@@ -127,7 +133,7 @@ function surTouche(e: KeyboardEvent): void {
   else if (cache && (e.key === "Enter" || e.key === "Tab")) faire(montrer);
   else if (e.key === "Tab" && regarde) tele.montrerCommandes(TENIR_MS);
   else if (e.key === " " && regarde && !(document.activeElement instanceof HTMLButtonElement))
-    faire(() => {
+    uneFois(() => {
       tele.basculerPause();
     });
   else if (e.key === "ChannelUp" || e.key === "ChannelDown")
@@ -135,15 +141,15 @@ function surTouche(e: KeyboardEvent): void {
       tele.voisine(e.key === "ChannelUp" ? 1 : -1);
     });
   else if (e.key === "MediaPlayPause" && vue !== "facade")
-    faire(() => {
+    uneFois(() => {
       tele.basculerPause();
     });
   else if (e.key === "f" && vue !== "facade")
-    faire(() => {
+    uneFois(() => {
       basculerPleinEcran(tele);
     });
   else if (e.key === "m" && vue !== "facade")
-    faire(() => {
+    uneFois(() => {
       tele.basculerSon();
     });
 }
